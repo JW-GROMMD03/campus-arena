@@ -1,0 +1,416 @@
+"""Tournament lifecycle on the tournaments / tournament_squads / fixtures tables: registration window,
+fixture generation, midnight settlement, standings and automatic knockout progression.
+One lock keeps scheduler + API writes consistent (single-process deployment)."""
+import random
+import threading
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+from .. import cache, timeutil
+from ..db import db, fetch_all
+from ..mapping import stats_to_cols
+from ..ws import publish
+from . import fixtures as fx
+from . import predictor
+
+LOCK = threading.RLock()
+LEAGUE, GROUP = "LEAGUE", "GROUP"
+GROUPED = (LEAGUE, GROUP)
+RESOLVED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit", "bye")
+COUNTED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
+F_LEAGUE, F_UEFA = "league_double_leg", "uefa_knockout"
+
+
+def parse_dt(v):
+    d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def parse_d(v):
+    return datetime.fromisoformat(str(v)).date()
+
+
+def changed(tid=None, event="matches_changed"):
+    if tid and event == "matches_changed":
+        try:
+            sync_table(tid)
+        except Exception as e:
+            print("sync_table:", e)
+    cache.invalidate("tournaments", "matches", "regs")
+    publish(event, {"tournament_id": tid})
+    publish("dashboard_changed", {}, admin_only=True)
+
+
+def audit(admin, action, details=None):
+    db.table("audit_log").insert({"admin_id": admin["id"] if admin else None,
+                                  "admin_name": admin["full_name"] if admin else "system",
+                                  "action": action, "details": details or {}}).execute()
+    publish("audit", {}, admin_only=True)
+
+
+def get_tournament(tid):
+    rows = db.table("tournaments").select("*").eq("id", tid).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def reg_count(tid) -> int:
+    return db.table("tournament_squads").select("id", count="exact").eq("tournament_id", tid) \
+        .eq("status", "active").limit(1).execute().count or 0
+
+
+def active_regs(tid):
+    return db.table("tournament_squads").select("*").eq("tournament_id", tid).eq("status", "active") \
+        .order("joined_at").execute().data
+
+
+def all_matches(tid):
+    return fetch_all(db.table("fixtures").select("*").eq("tournament_id", tid)
+                     .order("scheduled_date").order("slot_in_day").order("match_day"))
+
+
+def is_open(t, count=None) -> bool:
+    if t["status"] != "registration_open":
+        return False
+    now = datetime.now(timezone.utc)
+    count = reg_count(t["id"]) if count is None else count
+    return parse_dt(t["reg_opens_at"]) <= now < parse_dt(t["reg_closes_at"]) and count < t["max_players"]
+
+
+def eligible(t, user, uses_smart_assist=None):
+    unis = [u.strip().lower() for u in (t.get("allowed_universities") or []) if u.upper() != "ALL"]
+    if unis and user["university"].strip().lower() not in unis:
+        return "This tournament is only open to: " + ", ".join(t["allowed_universities"])
+    if uses_smart_assist is not None:
+        if t["assist_rule"] == "smart_assist_only" and not uses_smart_assist:
+            return "This tournament is for Smart Assist users only"
+        if t["assist_rule"] == "non_smart_assist" and uses_smart_assist:
+            return "This tournament is for non-Smart-Assist users only"
+    return None
+
+
+# ------------------------------------------------------------------ fixtures
+def _row(tid, stage, home, away, day, slot=1, match_day=1, **kw):
+    return {"tournament_id": tid, "stage": stage, "home_squad_id": home, "away_squad_id": away,
+            "scheduled_date": str(day), "slot_in_day": slot, "match_day": match_day, **kw}
+
+
+def _insert(rows):
+    for i in range(0, len(rows), 200):
+        db.table("fixtures").insert(rows[i:i + 200]).execute()
+
+
+def _ko_rows(tid, stage, pairs, day):
+    rows = []
+    for i, (h, a) in enumerate(pairs):
+        extra = {"status": "bye", "winner_squad_id": h} if a is None else {}
+        rows.append(_row(tid, stage, h, a, day, 1, fx.KO_ORDER[stage] + 1, bracket_pos=i, **extra))
+    return rows
+
+
+def _rounds_to_rows(tid, stage, name, rounds, leg1_len, start):
+    """Two rounds (= two matches per squad) per calendar day."""
+    rows = []
+    for k, rnd in enumerate(rounds):
+        day, slot = start + timedelta(days=k // 2), k % 2 + 1
+        for h, a in rnd:
+            rows.append(_row(tid, stage, h, a, day, slot, k + 1, group_name=name, leg=1 if k < leg1_len else 2))
+    return rows
+
+
+def start_tournament(t):
+    with LOCK:
+        regs = active_regs(t["id"])
+        if len(regs) < 2:
+            db.table("tournaments").update({"status": "cancelled"}).eq("id", t["id"]).execute()
+            audit(None, "tournament_cancelled", {"id": t["id"], "reason": "fewer than 2 players"})
+            return changed(t["id"], "tournaments_changed")
+        db.table("tournaments").update({"status": "registration_closed"}).eq("id", t["id"]).execute()
+        tomorrow = timeutil.today() + timedelta(days=1)
+        start = max(tomorrow, parse_d(t["start_date"])) if t.get("start_date") else tomorrow
+        tid, fmt = t["id"], t["format"]
+        ids = [r["id"] for r in regs]
+        by_strength = [r["id"] for r in sorted(regs, key=lambda r: -r["collective_strength"])]
+        plan = fx.plan_groups(len(ids), t["group_count"], t["advance_per_group"]) if fmt == F_UEFA else None
+        if fmt == F_UEFA and not plan:
+            fmt = F_LEAGUE  # too few players for groups -> full home & away league
+        if fmt == F_LEAGUE:
+            random.shuffle(ids)
+            first, second = fx.double_round_robin(ids)
+            rows = _rounds_to_rows(tid, LEAGUE, None, first + second, len(first), start)
+        else:
+            g, adv = plan
+            rows = []
+            for i, members in enumerate(fx.snake_groups(by_strength, g)):
+                name = fx.group_name(i)
+                for rid in members:
+                    db.table("tournament_squads").update({"group_name": name}).eq("id", rid).execute()
+                first, second = fx.double_round_robin(members)
+                rows += _rounds_to_rows(tid, GROUP, name, first + second, len(first), start)
+            db.table("tournaments").update({"group_count": g, "advance_per_group": adv}).eq("id", tid).execute()
+        _insert(rows)
+        db.table("tournaments").update({"status": "in_progress", "format": fmt, "fixtures_generated": True}).eq("id", tid).execute()
+        audit(None, "tournament_started", {"id": tid, "players": len(regs), "matches": len(rows)})
+        changed(tid, "tournaments_changed")
+        advance(tid)
+
+
+# ------------------------------------------------------------------ standings
+def standings(tid, regs=None, matches=None):
+    regs = regs if regs is not None else db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data
+    matches = matches if matches is not None else all_matches(tid)
+    tbl = {r["id"]: {"reg_id": r["id"], "squad_name": r["squad_name"], "whatsapp_username": r["whatsapp_username"],
+                     "strength": r["collective_strength"], "status": r["status"], "group": r["group_name"],
+                     "p": 0, "w": 0, "d": 0, "l": 0, "gf": 0, "ga": 0, "gd": 0, "pts": 0, "form": []} for r in regs}
+    for m in matches:
+        if m["stage"] not in GROUPED or m["status"] not in COUNTED:
+            continue
+        h, a = tbl.get(m["home_squad_id"]), tbl.get(m["away_squad_id"])
+        if not h or not a:
+            continue
+        hs, as_ = m["home_score"] or 0, m["away_score"] or 0
+        for me, gf, ga, mine in ((h, hs, as_, m["home_squad_id"]), (a, as_, hs, m["away_squad_id"])):
+            me["p"] += 1
+            me["gf"] += gf
+            me["ga"] += ga
+            w = m["winner_squad_id"]  # set by score, by an admin decision, or by a forfeit
+            if w == mine:
+                me["w"] += 1
+                me["pts"] += 3
+                me["form"].append("W")
+            elif w:
+                me["l"] += 1
+                me["form"].append("L")
+            else:
+                me["d"] += 1
+                me["pts"] += 1
+                me["form"].append("D")
+    groups = defaultdict(list)
+    for row in tbl.values():
+        row["gd"] = row["gf"] - row["ga"]
+        row["form"] = row["form"][-5:]
+        if row["status"] == "replaced" and not row["p"]:
+            continue
+        groups[row["group"] or "League"].append(row)
+    for rows in groups.values():
+        rows.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
+        for i, r in enumerate(rows, 1):
+            r["pos"] = i
+    return dict(sorted(groups.items()))
+
+
+def sync_table(tid):
+    """Mirror the computed table into tournament_squads (played, won, drawn, lost, gf, ga, points)."""
+    regs = db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data
+    cur = {r["id"]: r for r in regs}
+    for rows in standings(tid, regs).values():
+        for r in rows:
+            new = {"played": r["p"], "won": r["w"], "drawn": r["d"], "lost": r["l"], "gf": r["gf"], "ga": r["ga"], "points": r["pts"]}
+            if any(cur[r["reg_id"]][k] != v for k, v in new.items()):
+                db.table("tournament_squads").update(new).eq("id", r["reg_id"]).execute()
+
+
+# ------------------------------------------------------------------ progression
+def _complete(t):
+    db.table("tournaments").update({"status": "completed"}).eq("id", t["id"]).execute()
+    audit(None, "tournament_completed", {"id": t["id"]})
+    changed(t["id"], "tournaments_changed")
+
+
+def advance(tid):
+    """Create the next stage when the current one is fully resolved; complete the tournament at the end."""
+    with LOCK:
+        t = get_tournament(tid)
+        if not t or t["status"] != "in_progress":
+            return
+        ms = all_matches(tid)
+        if not ms:
+            return
+        ko = [m for m in ms if m["stage"] not in GROUPED]
+        today = timeutil.today()
+        if not ko:
+            if any(m["status"] == "scheduled" for m in ms):
+                return
+            if t["format"] == F_LEAGUE:
+                return _complete(t)
+            table = standings(tid, matches=ms)
+            g, adv = t["group_count"], t["advance_per_group"]
+            names = sorted(table)
+
+            def qual(n):  # active squads first, so a removed player never takes a qualifying place
+                rows = table[n]
+                return ([r for r in rows if r["status"] == "active"] + [r for r in rows if r["status"] != "active"])[:adv]
+            if adv == 2 and g % 2 == 0:  # UEFA style: A1-B2 ... then B1-A2 ... (same-group rematch only in the final)
+                top, bottom = [], []
+                for i in range(0, g, 2):
+                    a, b = qual(names[i]), qual(names[i + 1])
+                    top.append((a[0]["reg_id"], b[1]["reg_id"]))
+                    bottom.append((b[0]["reg_id"], a[1]["reg_id"]))
+                pairs = top + bottom
+            else:
+                q = [r for n in names for r in qual(n)]
+                q.sort(key=lambda r: (r["pos"], -r["pts"], -r["gd"], -r["gf"]))
+                pairs = fx.bracket_pairs([r["reg_id"] for r in q])
+            day = max(max(parse_d(m["scheduled_date"]) for m in ms), today) + timedelta(days=1)
+            _insert(_ko_rows(tid, fx.STAGE_BY_SIZE[len(pairs) * 2], pairs, day))
+            changed(tid)
+            return advance(tid)
+        latest = max(fx.KO_ORDER[m["stage"]] for m in ko)
+        cur = [m for m in ko if fx.KO_ORDER[m["stage"]] == latest]
+        if any(m["status"] == "scheduled" for m in cur):
+            return
+        if latest == 5:
+            return _complete(t)
+        cur.sort(key=lambda m: m["bracket_pos"])
+        winners = [m["winner_squad_id"] for m in cur]
+        if None in winners:
+            return
+        day = max(max(parse_d(m["scheduled_date"]) for m in cur), today) + timedelta(days=1)
+        if cur[0]["stage"] == "SF":
+            rows = [_row(tid, "FINAL", winners[0], winners[1], day, 2, 6, bracket_pos=0)]
+            if t["third_place"]:
+                losers = [m["away_squad_id"] if m["winner_squad_id"] == m["home_squad_id"] else m["home_squad_id"] for m in cur]
+                rows.append(_row(tid, "THIRD_PLACE", losers[0], losers[1], day, 1, 6, bracket_pos=0))
+        else:
+            rows = _ko_rows(tid, fx.STAGE_BY_SIZE[len(winners) // 2], [(winners[i], winners[i + 1]) for i in range(0, len(winners), 2)], day)
+        _insert(rows)
+        changed(tid)
+        advance(tid)
+
+
+# ------------------------------------------------------------------ results & settlement
+def clean_stats(stats):
+    out = {}
+    for side in ("home", "away"):
+        s = (stats or {}).get(side) or {}
+        out[side] = {k: float(s[k]) if k == "possession" else int(s[k])
+                     for k in ("shots", "shots_on_target", "possession", "red_cards", "strength") if s.get(k) not in (None, "")}
+        o = out[side]
+        if "shots" in o and "shots_on_target" in o and o["shots_on_target"] > o["shots"]:
+            raise ValueError("Shots on target cannot exceed total shots")
+        if "possession" in o and not 0 <= o["possession"] <= 100:
+            raise ValueError("Possession must be 0-100")
+    ph, pa = out["home"].get("possession"), out["away"].get("possession")
+    if ph is not None and pa is not None and abs(ph + pa - 100) > 1:
+        raise ValueError("Possession of both teams must add up to 100%")
+    return out
+
+
+def enter_result(match_id, body, admin):
+    with LOCK:
+        rows = db.table("fixtures").select("*").eq("id", match_id).limit(1).execute().data
+        if not rows:
+            raise LookupError("Match not found")
+        m = rows[0]
+        if m["status"] == "bye" or not (m["home_squad_id"] and m["away_squad_id"]):
+            raise ValueError("This match has no two players")
+        ko = m["stage"] not in GROUPED
+        later = [x for x in all_matches(m["tournament_id"])
+                 if (not ko and x["stage"] not in GROUPED) or (ko and x["stage"] not in GROUPED and fx.KO_ORDER[x["stage"]] > fx.KO_ORDER[m["stage"]])]
+        if later:
+            raise ValueError("The next stage has already been created; this result is locked")
+        hs, as_ = int(body["home_score"]), int(body["away_score"])
+        if hs < 0 or as_ < 0:
+            raise ValueError("Scores cannot be negative")
+        pick = body.get("winner_squad_id") or None
+        if pick and pick not in (m["home_squad_id"], m["away_squad_id"]):
+            raise ValueError("Winner must be one of the two players")
+        by_score = m["home_squad_id"] if hs > as_ else m["away_squad_id"] if as_ > hs else None
+        if ko and not (pick or by_score):
+            raise ValueError("Knockout matches need a winner - choose who advances")
+        winner = pick or by_score
+        status = "admin_overridden" if pick and pick != by_score else "completed"  # admin decided against/without the score
+        stats = clean_stats(body.get("stats"))
+        sq = {r["id"]: r for r in db.table("tournament_squads").select("*").in_("id", [m["home_squad_id"], m["away_squad_id"]]).execute().data}
+        home, away = sq[m["home_squad_id"]], sq[m["away_squad_id"]]
+        for side, s in (("home", home), ("away", away)):
+            stats[side].setdefault("strength", s["collective_strength"])  # snapshot of strength at match time
+        pre = None
+        if m["ai_home_win_prob"] is None:  # odds from history BEFORE this result is counted
+            pre = predictor.predict_many([(home, away)])[0]
+        elif m["status"] != "scheduled":
+            pre = {"home_win": float(m["ai_home_win_prob"]), "draw": float(m["ai_draw_prob"]), "away_win": float(m["ai_away_win_prob"])}
+        an = predictor.analyse(home, away, hs, as_, stats, pre)
+        upd = {"home_score": hs, "away_score": as_, "winner_squad_id": winner, "status": status, "notes": body.get("notes"),
+               **stats_to_cols(stats), "ai_home_dominance": an["home"], "ai_away_dominance": an["away"], "ai_verdict_summary": an["text"],
+               "updated_at": datetime.now(timezone.utc).isoformat()}
+        if m["ai_home_win_prob"] is None and pre:
+            upd.update(ai_home_win_prob=pre["home_win"], ai_draw_prob=pre["draw"], ai_away_win_prob=pre["away_win"])
+        db.table("fixtures").update(upd).eq("id", match_id).execute()
+        predictor.refresh_user_stats([home["user_id"], away["user_id"]])
+        audit(admin, "result_entered", {"match": match_id, "score": f"{hs}-{as_}", "winner": winner})
+        changed(m["tournament_id"])
+        publish("result", {"tournament_id": m["tournament_id"], "match_id": match_id})
+        advance(m["tournament_id"])
+
+
+def settle_overdue():
+    """Midnight rule: any fixture whose date has passed without a result is a 0-0 draw
+    (knockouts cannot end level, so the higher collective strength advances)."""
+    with LOCK:
+        rows = fetch_all(db.table("fixtures").select("*").eq("status", "scheduled").lt("scheduled_date", str(timeutil.today())))
+        rows = [m for m in rows if m["home_squad_id"] and m["away_squad_id"]]
+        if not rows:
+            return
+        ids = list({r for m in rows for r in (m["home_squad_id"], m["away_squad_id"])})
+        strength = {r["id"]: r["collective_strength"] for r in
+                    db.table("tournament_squads").select("id,collective_strength").in_("id", ids).execute().data}
+        tids = set()
+        for m in rows:
+            upd = {"status": "auto_draw_midnight", "home_score": 0, "away_score": 0, "updated_at": datetime.now(timezone.utc).isoformat()}
+            if m["stage"] not in GROUPED:
+                hs, as_ = strength.get(m["home_squad_id"], 0), strength.get(m["away_squad_id"], 0)
+                upd["winner_squad_id"] = m["away_squad_id"] if as_ > hs else m["home_squad_id"]
+            db.table("fixtures").update(upd).eq("id", m["id"]).execute()
+            tids.add(m["tournament_id"])
+        for tid in tids:
+            audit(None, "auto_draw_settlement", {"tournament": tid})
+            changed(tid)
+            advance(tid)
+
+
+def withdraw(reg_id, new_status="removed", admin=None):
+    """Remove/disqualify a squad: its remaining fixtures become 3-0 forfeits for the opponents."""
+    with LOCK:
+        reg = db.table("tournament_squads").select("*").eq("id", reg_id).limit(1).execute().data[0]
+        db.table("tournament_squads").update({"status": new_status, "is_disqualified": new_status == "disqualified"}).eq("id", reg_id).execute()
+        t = get_tournament(reg["tournament_id"])
+        if t["status"] == "in_progress":
+            for m in all_matches(t["id"]):
+                if m["status"] != "scheduled" or reg_id not in (m["home_squad_id"], m["away_squad_id"]):
+                    continue
+                opp = m["away_squad_id"] if m["home_squad_id"] == reg_id else m["home_squad_id"]
+                if not opp:
+                    continue
+                home_wins = opp == m["home_squad_id"]
+                db.table("fixtures").update({"status": "forfeit", "winner_squad_id": opp, "home_score": 3 if home_wins else 0,
+                                             "away_score": 0 if home_wins else 3}).eq("id", m["id"]).execute()
+        changed(t["id"])
+        advance(t["id"])
+
+
+def replace(old_reg_id, new_reg_id, inherit_results=False):
+    """Hand the old player's fixtures to the replacement."""
+    with LOCK:
+        old = db.table("tournament_squads").select("*").eq("id", old_reg_id).limit(1).execute().data[0]
+        db.table("tournament_squads").update({"group_name": old["group_name"]}).eq("id", new_reg_id).execute()
+        for col in ("home_squad_id", "away_squad_id"):
+            q = db.table("fixtures").update({col: new_reg_id}).eq(col, old_reg_id)
+            if not inherit_results:
+                q = q.eq("status", "scheduled")
+            q.execute()
+        q = db.table("fixtures").update({"winner_squad_id": new_reg_id}).eq("winner_squad_id", old_reg_id)
+        (q.eq("status", "scheduled") if not inherit_results else q.in_("status", list(RESOLVED))).execute()
+        db.table("tournament_squads").update({"status": "replaced"}).eq("id", old_reg_id).execute()
+        changed(old["tournament_id"])
+
+
+# ------------------------------------------------------------------ scheduler
+def tick():
+    with LOCK:
+        now = datetime.now(timezone.utc)
+        for t in db.table("tournaments").select("*").eq("status", "registration_open").execute().data:
+            if now >= parse_dt(t["reg_opens_at"]) and (now >= parse_dt(t["reg_closes_at"]) or reg_count(t["id"]) >= t["max_players"]):
+                start_tournament(t)
+        settle_overdue()
+        for t in db.table("tournaments").select("id").eq("status", "in_progress").execute().data:
+            advance(t["id"])

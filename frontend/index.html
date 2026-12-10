@@ -1,0 +1,1418 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#060a13">
+  <meta name="description" content="Campus Arena - Konami eFootball university tournaments with double-leg fixtures, UEFA-style knockouts, live tables, and Poisson AI win odds.">
+  <title>Campus Arena · Konami eFootball™ University Tournaments</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/app.css">
+  <link rel="stylesheet" href="/assets/css/landing.css">
+  <style>
+    :root {
+      --bg: #060a13;
+      --bg-elev: #0c1322;
+      --surface: rgba(13, 20, 36, 0.88);
+      --surface-solid: #0d1424;
+      --surface-2: #152038;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(16, 185, 129, 0.36);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --emerald: #10b981;
+      --emerald-bright: #34d399;
+      --emerald-dark: #059669;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --font-display: 'Barlow Condensed', 'Inter', sans-serif;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+      background-size: 56px 56px;
+      mask-image: radial-gradient(ellipse 80% 65% at 50% 15%, #000 30%, transparent 100%);
+    }
+
+    #nav, main, footer {
+      position: relative;
+      z-index: 1;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ca-wrap {
+      width: min(1240px, 92%);
+      margin: 0 auto;
+    }
+
+    /* Fallback Topbar */
+    .ca-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(6, 10, 19, 0.84);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .ca-topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      min-height: 70px;
+    }
+
+    .ca-logo {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 1.38rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .ca-logo-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, var(--emerald), var(--cyan));
+      color: #03150e;
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 1.05rem;
+      box-shadow: 0 0 24px rgba(16, 185, 129, 0.28);
+    }
+
+    .ca-nav {
+      display: flex;
+      align-items: center;
+      gap: 1.35rem;
+      font-size: 0.88rem;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .ca-nav a {
+      position: relative;
+      padding: 0.25rem 0;
+      transition: color 0.16s ease;
+    }
+
+    .ca-nav a:hover {
+      color: var(--text);
+    }
+
+    .ca-nav a::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -2px;
+      height: 2px;
+      background: linear-gradient(90deg, var(--emerald), var(--cyan));
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 0.2s ease;
+    }
+
+    .ca-nav a:hover::after {
+      transform: scaleX(1);
+    }
+
+    .ca-nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    /* Buttons */
+    .ca-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.74rem 1.35rem;
+      border-radius: 11px;
+      font-weight: 700;
+      font-size: 0.9rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: transform 0.16s ease, box-shadow 0.2s ease, background 0.16s ease, border-color 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .ca-btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .ca-btn-sm {
+      padding: 0.5rem 0.95rem;
+      font-size: 0.83rem;
+      border-radius: 9px;
+    }
+
+    .ca-btn-primary {
+      background: linear-gradient(135deg, var(--emerald-bright), var(--emerald-dark));
+      color: #03150e;
+      box-shadow: 0 10px 28px rgba(16, 185, 129, 0.26);
+    }
+
+    .ca-btn-primary:hover {
+      box-shadow: 0 14px 32px rgba(16, 185, 129, 0.36);
+    }
+
+    .ca-btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .ca-btn-secondary:hover {
+      border-color: rgba(148, 163, 184, 0.34);
+    }
+
+    .ca-btn-outline {
+      background: rgba(56, 189, 248, 0.08);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.3);
+    }
+
+    /* Hero */
+    .ca-hero {
+      padding: clamp(3rem, 7vw, 5.5rem) 0 clamp(2.6rem, 5vw, 4.25rem);
+      background:
+        radial-gradient(ellipse 65% 50% at 14% 12%, rgba(16, 185, 129, 0.2), transparent 60%),
+        radial-gradient(ellipse 55% 45% at 86% 14%, rgba(56, 189, 248, 0.18), transparent 60%),
+        linear-gradient(180deg, rgba(12, 19, 34, 0.82) 0%, rgba(6, 10, 19, 0.96) 100%);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .ca-hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+      gap: clamp(1.85rem, 4vw, 3.2rem);
+      align-items: center;
+    }
+
+    .ca-pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      margin-bottom: 1.15rem;
+    }
+
+    .ca-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.34rem 0.78rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .ca-pill-emerald {
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--emerald-bright);
+      border: 1px solid rgba(16, 185, 129, 0.34);
+    }
+
+    .ca-pill-cyan {
+      background: rgba(56, 189, 248, 0.13);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+    }
+
+    .ca-pill-amber {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.32);
+    }
+
+    .ca-pulse {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--emerald-bright);
+      box-shadow: 0 0 12px var(--emerald-bright);
+      animation: caPulse 2.2s infinite ease-in-out;
+    }
+
+    @keyframes caPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.85); }
+    }
+
+    .ca-hero h1 {
+      font-family: var(--font-display);
+      font-size: clamp(2.65rem, 5.5vw, 4.45rem);
+      line-height: 0.98;
+      letter-spacing: -0.01em;
+      text-transform: uppercase;
+      font-weight: 800;
+      margin-bottom: 1.1rem;
+    }
+
+    .ca-grad {
+      background: linear-gradient(95deg, var(--emerald-bright) 0%, var(--cyan) 56%, #fbbf24 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .ca-lead {
+      color: #cbd5e1;
+      font-size: clamp(0.98rem, 1.25vw, 1.07rem);
+      max-width: 58ch;
+      margin-bottom: 1.55rem;
+    }
+
+    .ca-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .ca-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+      margin-top: 2.1rem;
+      padding-top: 1.4rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .ca-metric {
+      padding: 0.65rem 0.85rem;
+      border-radius: 12px;
+      background: rgba(13, 20, 36, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.1);
+    }
+
+    .ca-metric strong {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 1.24rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .ca-metric span {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    /* Telemetry Match Card */
+    .ca-featured-card {
+      background: linear-gradient(180deg, rgba(19, 29, 51, 0.94) 0%, rgba(11, 17, 31, 0.98) 100%);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 26px 68px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(16, 185, 129, 0.08);
+    }
+
+    .ca-featured-img {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .ca-featured-img::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, transparent 45%, rgba(11, 17, 31, 0.92) 100%);
+    }
+
+    .ca-featured-img img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .ca-img-tag {
+      position: absolute;
+      left: 0.85rem;
+      bottom: 0.8rem;
+      z-index: 2;
+      background: rgba(6, 10, 19, 0.88);
+      backdrop-filter: blur(8px);
+      color: var(--emerald-bright);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      padding: 0.3rem 0.7rem;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+
+    .ca-featured-body {
+      padding: 1.25rem;
+    }
+
+    .ca-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 0.8rem;
+    }
+
+    .ca-teams {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 0.65rem;
+      margin-bottom: 0.9rem;
+    }
+
+    .ca-teams strong {
+      display: block;
+      font-size: 0.98rem;
+    }
+
+    .ca-teams small {
+      display: block;
+      margin-top: 0.15rem;
+      font-family: var(--font-mono);
+      color: var(--muted);
+      font-size: 0.74rem;
+    }
+
+    .ca-vs-pill {
+      padding: 0.3rem 0.65rem;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: var(--cyan);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+
+    .ca-sim-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+      margin-bottom: 0.95rem;
+      padding: 0.75rem;
+      border-radius: 12px;
+      background: rgba(6, 10, 19, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .ca-sim-field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-bottom: 0.28rem;
+      font-family: var(--font-mono);
+    }
+
+    .ca-sim-field input[type="range"] {
+      width: 100%;
+      accent-color: var(--emerald);
+      cursor: pointer;
+    }
+
+    .ca-odds-meta {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: #e2e8f0;
+      margin-bottom: 0.4rem;
+    }
+
+    .ca-odds-track {
+      display: flex;
+      height: 9px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface-2);
+    }
+
+    .ca-odds-track > div {
+      transition: width 0.25s ease;
+    }
+
+    .ca-ticker-box {
+      margin-top: 0.95rem;
+      padding: 0.68rem 0.85rem;
+      border-radius: 10px;
+      background: rgba(6, 10, 19, 0.78);
+      border-left: 3px solid var(--emerald);
+      font-size: 0.8rem;
+      color: #cbd5e1;
+    }
+
+    /* Sections */
+    .ca-sec {
+      padding: clamp(3rem, 6vw, 4.75rem) 0;
+    }
+
+    .ca-sec-alt {
+      background: rgba(12, 19, 34, 0.65);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .ca-kicker {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--emerald-bright);
+      margin-bottom: 0.35rem;
+    }
+
+    .ca-sec-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1.85rem;
+    }
+
+    .ca-sec-header h2,
+    .ca-rules-col h2 {
+      font-family: var(--font-display);
+      font-size: clamp(2rem, 3.6vw, 2.85rem);
+      line-height: 1.02;
+      text-transform: uppercase;
+      letter-spacing: -0.01em;
+    }
+
+    .ca-demo-note {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: #fbbf24;
+      background: rgba(245, 158, 11, 0.11);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      padding: 0.32rem 0.72rem;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .ca-filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+
+    .ca-chip {
+      padding: 0.46rem 0.92rem;
+      border-radius: 999px;
+      background: var(--surface-solid);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .ca-chip:hover {
+      border-color: rgba(16, 185, 129, 0.4);
+      color: var(--text);
+    }
+
+    .ca-chip.active {
+      background: var(--emerald);
+      color: #03150e;
+      border-color: var(--emerald);
+    }
+
+    /* Tournament Grid */
+    .ca-grid-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(295px, 1fr));
+      gap: 1.35rem;
+    }
+
+    .ca-card {
+      background: linear-gradient(180deg, rgba(16, 25, 44, 0.92) 0%, rgba(11, 17, 31, 0.96) 100%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.4rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 1.1rem;
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .ca-card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(16, 185, 129, 0.48);
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+    }
+
+    .ca-bar {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      margin: 0.45rem 0;
+    }
+
+    .ca-bar > div {
+      height: 100%;
+      background: linear-gradient(90deg, var(--emerald-bright), var(--cyan));
+    }
+
+    /* Photo & Interactive Rulebook Split */
+    .ca-photo-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      gap: clamp(1.6rem, 4vw, 2.9rem);
+      align-items: center;
+    }
+
+    .ca-collage {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.9rem;
+    }
+
+    .ca-collage figure {
+      position: relative;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-solid);
+    }
+
+    .ca-collage-wide {
+      grid-column: span 2;
+      aspect-ratio: 16 / 9;
+    }
+
+    .ca-collage-sq {
+      aspect-ratio: 4 / 3;
+    }
+
+    .ca-collage img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .ca-collage figcaption {
+      position: absolute;
+      inset-inline: 0;
+      bottom: 0;
+      padding: 0.55rem 0.8rem;
+      background: linear-gradient(transparent, rgba(6, 10, 19, 0.94));
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+
+    .ca-rule-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin: 1rem 0 1.15rem;
+    }
+
+    .ca-rule-panel {
+      padding: 1.15rem 1.25rem;
+      border-radius: 14px;
+      background: rgba(6, 10, 19, 0.72);
+      border: 1px solid rgba(16, 185, 129, 0.24);
+      margin-bottom: 1.1rem;
+    }
+
+    .ca-rule-panel h3 {
+      font-size: 1rem;
+      color: var(--emerald-bright);
+      margin-bottom: 0.35rem;
+    }
+
+    .ca-rule-panel p {
+      font-size: 0.9rem;
+      color: #cbd5e1;
+    }
+
+    .ca-list {
+      list-style: none;
+      display: grid;
+      gap: 0.72rem;
+    }
+
+    .ca-list li {
+      position: relative;
+      padding-left: 1.45rem;
+      color: #cbd5e1;
+      font-size: 0.92rem;
+    }
+
+    .ca-list li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--emerald-bright);
+      font-weight: 800;
+    }
+
+    .ca-list code {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.1);
+      padding: 0.1rem 0.35rem;
+      border-radius: 5px;
+    }
+
+    /* Functions Grid */
+    .ca-fn-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
+      gap: 1.25rem;
+    }
+
+    .ca-fn-box {
+      background: linear-gradient(180deg, rgba(16, 25, 44, 0.88) 0%, rgba(11, 17, 31, 0.96) 100%);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 1.4rem;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .ca-fn-box:hover {
+      border-color: rgba(56, 189, 248, 0.4);
+      transform: translateY(-2px);
+    }
+
+    .ca-fn-num {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: var(--emerald-bright);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.84rem;
+      margin-bottom: 0.85rem;
+    }
+
+    .ca-fn-box h3 {
+      font-size: 1.06rem;
+      margin-bottom: 0.42rem;
+    }
+
+    .ca-fn-box p {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .ca-fn-box code {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: #fbbf24;
+    }
+
+    /* Safety Note + CTA Banner */
+    .ca-safety-strip {
+      margin-bottom: 1.25rem;
+      padding: 0.9rem 1.15rem;
+      border-radius: 12px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      color: #fde68a;
+      font-size: 0.85rem;
+    }
+
+    .ca-safety-strip strong {
+      color: #fbbf24;
+    }
+
+    .ca-cta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1.35rem;
+      padding: clamp(1.6rem, 3.6vw, 2.4rem);
+      border-radius: 20px;
+      background:
+        radial-gradient(circle at 12% 20%, rgba(16, 185, 129, 0.2), transparent 55%),
+        radial-gradient(circle at 88% 80%, rgba(56, 189, 248, 0.18), transparent 55%),
+        rgba(13, 20, 36, 0.92);
+      border: 1px solid rgba(16, 185, 129, 0.38);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+
+    .ca-cta h2 {
+      font-family: var(--font-display);
+      font-size: clamp(1.85rem, 3.2vw, 2.55rem);
+      text-transform: uppercase;
+      line-height: 1.04;
+    }
+
+    .ca-cta p {
+      color: #cbd5e1;
+      margin-top: 0.4rem;
+      max-width: 58ch;
+      font-size: 0.94rem;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.6rem 0;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    @media (max-width: 920px) {
+      .ca-hero-grid,
+      .ca-photo-split {
+        grid-template-columns: 1fr;
+      }
+      .ca-nav {
+        display: none;
+      }
+    }
+
+    @media (max-width: 580px) {
+      .ca-metrics,
+      .ca-sim-controls {
+        grid-template-columns: 1fr;
+        gap: 0.7rem;
+      }
+      .ca-collage {
+        grid-template-columns: 1fr;
+      }
+      .ca-collage-wide {
+        grid-column: span 1;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="nav">
+    <header class="ca-topbar">
+      <div class="ca-wrap ca-topbar-inner">
+        <a href="/" class="ca-logo">
+          <span class="ca-logo-mark">CA</span>
+          <span>Campus Arena</span>
+        </a>
+        <nav class="ca-nav" aria-label="Primary Navigation">
+          <a href="#live-tournaments">Tournaments</a>
+          <a href="#efootball-showcase">Rules &amp; Divisions</a>
+          <a href="#arena-functions">AI &amp; Tools</a>
+          <a href="/users/tournaments/" data-requires-auth="1">Tables &amp; Brackets</a>
+          <a href="/users/fixtures/" data-requires-auth="1">Fixtures</a>
+          <a href="/users/results/" data-requires-auth="1">Results</a>
+        </nav>
+        <div class="ca-nav-actions">
+          <a href="/login/" class="ca-btn ca-btn-sm ca-btn-secondary">Sign In</a>
+          <a href="/register/" class="ca-btn ca-btn-sm ca-btn-primary">Join Arena</a>
+        </div>
+      </div>
+    </header>
+  </div>
+
+  <main id="landingApp">
+    <!-- Hero -->
+    <section class="ca-hero">
+      <div class="ca-wrap ca-hero-grid">
+        <div>
+          <div class="ca-pill-row">
+            <span class="ca-pill ca-pill-emerald"><span class="ca-pulse"></span> Konami eFootball™</span>
+            <span class="ca-pill ca-pill-cyan">League &amp; UEFA Knockout</span>
+            <span class="ca-pill ca-pill-amber">Poisson + History AI Odds</span>
+          </div>
+          <h1>Dominate the Campus Pitch in <span class="ca-grad">eFootball™</span></h1>
+          <p class="ca-lead">
+            Competitive university football-gaming tournaments built for eFootball players. Sign in to access tournaments,
+            lock in your squad's Collective Strength (1000–3500), play double-leg ties or UEFA knockouts, and check results.
+          </p>
+          <div class="ca-cta-row">
+            <a href="/users/tournaments/" data-requires-auth="1" class="ca-btn ca-btn-primary">Tournaments</a>
+            <a href="/users/results/" data-requires-auth="1" class="ca-btn ca-btn-secondary">Results</a>
+            <a href="/users/dashboard/" data-requires-auth="1" class="ca-btn ca-btn-outline">Explore Arena</a>
+          </div>
+          <div class="ca-metrics">
+            <div class="ca-metric">
+              <strong id="statActiveTournaments">3</strong>
+              <span>Active &amp; Open Cups</span>
+            </div>
+            <div class="ca-metric">
+              <strong id="statRegisteredSquads">34</strong>
+              <span>Registered Squads</span>
+            </div>
+            <div class="ca-metric">
+              <strong>00:00 EAT</strong>
+              <span>Auto-Draw (30s Scheduler)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Featured Match & Interactive Poisson Odds Preview -->
+        <aside class="ca-featured-card" aria-label="Featured eFootball Matchup & Odds Simulator">
+          <div class="ca-featured-img">
+            <img
+              src="https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&amp;fit=crop&amp;w=1100&amp;q=80"
+              alt="Esports players competing in a football video game tournament"
+              loading="eager">
+            <span class="ca-img-tag">eFOOTBALL™ • SMART &amp; NON-SMART ASSIST</span>
+          </div>
+          <div class="ca-featured-body">
+            <div class="ca-card-top">
+              <span>AI PRE-MATCH ENGINE</span>
+              <span style="color: var(--amber);">POISSON + HISTORY</span>
+            </div>
+            <div class="ca-teams">
+              <div>
+                <strong id="featHomeName">Kutus Strikers</strong>
+                <small id="featHomeMeta">STR 3,180 • AI 82.4</small>
+              </div>
+              <span class="ca-vs-pill">VS</span>
+              <div style="text-align: right;">
+                <strong id="featAwayName">Kirinyaga Kings</strong>
+                <small id="featAwayMeta">STR 3,135 • AI 78.9</small>
+              </div>
+            </div>
+
+            <div class="ca-sim-controls">
+              <div class="ca-sim-field">
+                <label for="simHomeStr">
+                  <span>Home STR</span>
+                  <span id="simHomeVal">3180</span>
+                </label>
+                <input id="simHomeStr" type="range" min="1000" max="3500" step="10" value="3180">
+              </div>
+              <div class="ca-sim-field">
+                <label for="simAwayStr">
+                  <span>Away STR</span>
+                  <span id="simAwayVal">3135</span>
+                </label>
+                <input id="simAwayStr" type="range" min="1000" max="3500" step="10" value="3135">
+              </div>
+            </div>
+
+            <div class="ca-odds-meta">
+              <span id="featOddsHome">Home 47.6%</span>
+              <span id="featOddsDraw">Draw 23.4%</span>
+              <span id="featOddsAway">Away 29.0%</span>
+            </div>
+            <div class="ca-odds-track">
+              <div id="featBarHome" style="width: 47.6%; background: var(--emerald-bright);"></div>
+              <div id="featBarDraw" style="width: 23.4%; background: #64748b;"></div>
+              <div id="featBarAway" style="width: 29.0%; background: var(--cyan);"></div>
+            </div>
+            <div id="liveEventTicker" class="ca-ticker-box">
+              Sign in to access full tournament brackets, fixtures, results, and squad registration.
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Live Tournaments -->
+    <section id="live-tournaments" class="ca-sec">
+      <div class="ca-wrap">
+        <div class="ca-sec-header">
+          <div>
+            <span class="ca-kicker">Registration &amp; Live Events</span>
+            <h2>Tournaments</h2>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            <span id="mockDataBadge" class="ca-demo-note">Sample data • Auto-clears on live data</span>
+            <div class="ca-filters" id="tournamentFilters">
+              <button type="button" class="ca-chip active" data-filter="all">All</button>
+              <button type="button" class="ca-chip" data-filter="free">Free</button>
+              <button type="button" class="ca-chip" data-filter="paid">Paid</button>
+              <button type="button" class="ca-chip" data-filter="uefa_knockout">UEFA Knockout</button>
+            </div>
+          </div>
+        </div>
+        <div id="landingTournamentsGrid" class="ca-grid-cards"></div>
+      </div>
+    </section>
+
+    <!-- eFootball Showcase & Interactive Rulebook -->
+    <section id="efootball-showcase" class="ca-sec ca-sec-alt">
+      <div class="ca-wrap ca-photo-split">
+        <div class="ca-collage">
+          <figure class="ca-collage-wide">
+            <img
+              src="https://images.unsplash.com/photo-1493711662062-fa541adb3fc8?auto=format&amp;fit=crop&amp;w=1200&amp;q=80"
+              alt="Players holding controllers during a head-to-head eFootball match"
+              loading="lazy">
+            <figcaption>Head-to-Head eFootball™ Matchups &amp; Divisions</figcaption>
+          </figure>
+          <figure class="ca-collage-sq">
+            <img
+              src="https://images.unsplash.com/photo-1574629810360-7efbbe195018?auto=format&amp;fit=crop&amp;w=800&amp;q=80"
+              alt="Lit football stadium pitch under night floodlights"
+              loading="lazy">
+            <figcaption>Home &amp; Away Double-Leg Ties</figcaption>
+          </figure>
+          <figure class="ca-collage-sq">
+            <img
+              src="https://images.unsplash.com/photo-1538481199705-c710c4e965fc?auto=format&amp;fit=crop&amp;w=800&amp;q=80"
+              alt="Gaming controller setup for competitive football play"
+              loading="lazy">
+            <figcaption>Smart Assist &amp; Non-Smart Divisions</figcaption>
+          </figure>
+        </div>
+
+        <div class="ca-rules-col">
+          <span class="ca-kicker">eFootball™ Tournament Rules</span>
+          <h2>Fair Divisions. Fast Daily Matchdays.</h2>
+          <p class="ca-lead" style="margin-bottom: 0.4rem;">
+            Tournaments support 4–64 squads, open or university-restricted entry, free or paid tags, and dedicated control divisions.
+          </p>
+
+          <div class="ca-rule-tabs" id="ruleTabs" role="tablist" aria-label="Tournament Rule Highlights">
+            <button type="button" class="ca-chip active" data-rule="schedule">Fixtures &amp; Midnight Rule</button>
+            <button type="button" class="ca-chip" data-rule="uefa">UEFA Progression</button>
+            <button type="button" class="ca-chip" data-rule="controls">Control Divisions</button>
+          </div>
+
+          <div id="rulePanel" class="ca-rule-panel" role="tabpanel">
+            <h3>Up to 2 Matches / Squad / Day &amp; Midnight Auto-Draw</h3>
+            <p>
+              Registration locks at the deadline or the instant max squads fill, generating home-and-away legs automatically (with byes for odd counts). Unplayed fixtures dated before today become a 0–0 draw (<code>auto_draw_midnight</code>); knockouts advance higher collective strength.
+            </p>
+          </div>
+
+          <ul class="ca-list">
+            <li><strong>Instant Window Lock:</strong> Closes at the set deadline or the instant max squads fill, generating fixtures right away.</li>
+            <li><strong>Up to 2 Matches / Squad / Day:</strong> Leg 2 reverses home and away, with byes handled automatically for odd counts.</li>
+            <li><strong>UEFA Progression:</strong> Seeded groups advance into R16, QF, SF, Final, and optional 3rd-place play-off as stages finish.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Functions Inside the Platform -->
+    <section id="arena-functions" class="ca-sec">
+      <div class="ca-wrap">
+        <div class="ca-sec-header">
+          <div>
+            <span class="ca-kicker">Platform Capabilities</span>
+            <h2>Core Functions Inside Campus Arena</h2>
+          </div>
+        </div>
+        <div class="ca-fn-grid">
+          <article class="ca-fn-box">
+            <div class="ca-fn-num">01</div>
+            <h3>Poisson + History AI Engine</h3>
+            <p>Combines Collective Strength (1000–3500) and recorded tournament history for pre-match odds, plus post-match dominance scores, verdicts, and updated <code>ai_rating</code>.</p>
+          </article>
+          <article class="ca-fn-box">
+            <div class="ca-fn-num">02</div>
+            <h3>Tables, Fixtures &amp; UEFA Brackets</h3>
+            <p>Sign in to view <a href="/users/tournaments/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">tables &amp; brackets</a> or <a href="/users/fixtures/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">fixtures</a> for standings, home/away legs, and knockout progression.</p>
+          </article>
+          <article class="ca-fn-box">
+            <div class="ca-fn-num">03</div>
+            <h3>Results Search &amp; "My Journey"</h3>
+            <p>Sign in to search <a href="/users/results/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">past results</a> across players and track your progress in <a href="/users/history/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">My Journey</a>.</p>
+          </article>
+          <article class="ca-fn-box">
+            <div class="ca-fn-num">04</div>
+            <h3>Squad Hub &amp; Profile</h3>
+            <p>Manage your <a href="/users/dashboard/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">player dashboard</a>, WhatsApp handle, Collective Strength, and <a href="/users/profile/" data-requires-auth="1" style="color:var(--cyan);text-decoration:underline;">profile</a> with real-time WebSocket updates.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA & Safety Reminder -->
+    <section class="ca-sec" style="padding-top: 0;">
+      <div class="ca-wrap">
+        <div class="ca-safety-strip">
+          <strong>Account Safety Reminder:</strong> Never enter your Konami ID, Konami password, data-link/transfer code, or any private game credentials anywhere on Campus Arena—only your Campus Arena account details, squad name, WhatsApp username, and public Collective Strength.
+        </div>
+        <div class="ca-cta">
+          <div>
+            <h2>Ready to Enter Your eFootball™ Squad?</h2>
+            <p>Sign in or create an account to access tournaments, check results, explore the arena, and register your squad.</p>
+          </div>
+          <div class="ca-cta-row">
+            <a href="/login/" class="ca-btn ca-btn-primary">Sign In to Access Services</a>
+            <a href="/register/" class="ca-btn ca-btn-secondary">Create Player Account</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="ca-wrap">© Campus Arena · Fair play, real-time results</div>
+  </footer>
+
+  <script src="/assets/js/core.js"></script>
+  <script src="/users/js/shell.js"></script>
+  <script src="/users/js/landing.js"></script>
+  <script>
+    (function () {
+      function isAuthenticated() {
+        if (typeof Shell !== "undefined" && typeof Shell.getToken === "function") {
+          return Boolean(Shell.getToken());
+        }
+        return Boolean(CA?.store?.get?.("token"));
+      }
+
+      function redirectToLogin(targetUrl) {
+        const clean = targetUrl && targetUrl.startsWith("/") && !targetUrl.startsWith("//")
+          ? targetUrl
+          : "/users/dashboard/";
+        window.location.href = `/login/?next=${encodeURIComponent(clean)}`;
+      }
+
+      document.addEventListener("click", (e) => {
+        const link = e.target.closest("a[href]");
+        if (!link) return;
+        const href = link.getAttribute("href") || "";
+        const isServicePath =
+          link.hasAttribute("data-requires-auth") ||
+          href.startsWith("/users/") ||
+          href.startsWith("/tournaments") ||
+          href.startsWith("/results") ||
+          href.startsWith("/fixtures");
+
+        if (isServicePath && !isAuthenticated()) {
+          e.preventDefault();
+          e.stopPropagation();
+          redirectToLogin(href.startsWith("/") ? href : "/users/dashboard/");
+        }
+      }, true);
+
+      const SAMPLE_TOURNAMENTS = [
+        {
+          id: "preview-league-1",
+          title: "Kirinyaga Campus eFootball™ League",
+          format: "league_double_leg",
+          entry_type: "free",
+          entry_fee: 0,
+          assist_rule: "non_smart_assist",
+          allowed_universities: ["Kirinyaga University"],
+          max_players: 16,
+          registered_count: 14,
+          status: "registration_open",
+          reg_closes_at: new Date(Date.now() + 86400000 * 2).toISOString(),
+          is_sample: true
+        },
+        {
+          id: "preview-uefa-2",
+          title: "Inter-Varsity UEFA Champions Cup",
+          format: "uefa_knockout",
+          entry_type: "paid",
+          entry_fee: 200,
+          assist_rule: "both",
+          allowed_universities: ["ALL"],
+          max_players: 16,
+          registered_count: 12,
+          status: "registration_open",
+          reg_closes_at: new Date(Date.now() + 86400000 * 3).toISOString(),
+          is_sample: true
+        },
+        {
+          id: "preview-assist-3",
+          title: "Smart Assist Division Cup",
+          format: "league_double_leg",
+          entry_type: "free",
+          entry_fee: 0,
+          assist_rule: "smart_assist_only",
+          allowed_universities: ["ALL"],
+          max_players: 12,
+          registered_count: 8,
+          status: "registration_open",
+          reg_closes_at: new Date(Date.now() + 86400000 * 4).toISOString(),
+          is_sample: true
+        }
+      ];
+
+      const RULES = {
+        schedule: {
+          title: "Up to 2 Matches / Squad / Day & Midnight Auto-Draw",
+          body: "Registration locks at the deadline or the instant max squads fill, generating home-and-away legs automatically (with byes for odd counts). Unplayed fixtures dated before today become a 0–0 draw (auto_draw_midnight); knockouts advance higher collective strength."
+        },
+        uefa: {
+          title: "Seeded Groups into Knockout Stages",
+          body: "Top finishers from seeded groups advance into R16, QF, SF, Final, and an optional 3rd-place play-off as each stage concludes, updating brackets and standings in real time."
+        },
+        controls: {
+          title: "Dedicated Control & University Rules",
+          body: "Organisers set 4–64 squad limits, open or university-restricted eligibility, free or paid tags, and Smart Assist, Non-Smart Assist, or mixed divisions before opening registration."
+        }
+      };
+
+      const grid = document.getElementById("landingTournamentsGrid");
+      const badge = document.getElementById("mockDataBadge");
+      const activeEl = document.getElementById("statActiveTournaments");
+      const squadsEl = document.getElementById("statRegisteredSquads");
+      const tickerEl = document.getElementById("liveEventTicker");
+      const filterChips = document.querySelectorAll("#tournamentFilters .ca-chip");
+      const ruleChips = document.querySelectorAll("#ruleTabs .ca-chip");
+      const rulePanel = document.getElementById("rulePanel");
+
+      const simHome = document.getElementById("simHomeStr");
+      const simAway = document.getElementById("simAwayStr");
+      const simHomeVal = document.getElementById("simHomeVal");
+      const simAwayVal = document.getElementById("simAwayVal");
+      const featHomeMeta = document.getElementById("featHomeMeta");
+      const featAwayMeta = document.getElementById("featAwayMeta");
+      const featOddsHome = document.getElementById("featOddsHome");
+      const featOddsDraw = document.getElementById("featOddsDraw");
+      const featOddsAway = document.getElementById("featOddsAway");
+      const featBarHome = document.getElementById("featBarHome");
+      const featBarDraw = document.getElementById("featBarDraw");
+      const featBarAway = document.getElementById("featBarAway");
+
+      let items = SAMPLE_TOURNAMENTS;
+      let isSampleMode = true;
+      let currentFilter = "all";
+
+      function esc(v) {
+        return String(v ?? "").replace(/[&<>"']/g, (c) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        }[c]));
+      }
+
+      function updateOddsPreview() {
+        if (!simHome || !simAway) return;
+        const hStr = Number(simHome.value || 3180);
+        const aStr = Number(simAway.value || 3135);
+        const diff = (hStr - aStr) / 400;
+        const rawHome = Math.min(76, Math.max(14, 47.6 + diff * 18));
+        const rawDraw = Math.min(34, Math.max(14, 23.4 - Math.abs(diff) * 4));
+        const rawAway = Math.max(8, 100 - rawHome - rawDraw);
+        const total = rawHome + rawDraw + rawAway;
+
+        const hPct = (rawHome / total) * 100;
+        const dPct = (rawDraw / total) * 100;
+        const aPct = Math.max(0, 100 - hPct - dPct);
+
+        if (simHomeVal) simHomeVal.textContent = String(hStr);
+        if (simAwayVal) simAwayVal.textContent = String(aStr);
+        if (featHomeMeta) featHomeMeta.textContent = `STR ${hStr.toLocaleString()} • AI 82.4`;
+        if (featAwayMeta) featAwayMeta.textContent = `STR ${aStr.toLocaleString()} • AI 78.9`;
+        if (featOddsHome) featOddsHome.textContent = `Home ${hPct.toFixed(1)}%`;
+        if (featOddsDraw) featOddsDraw.textContent = `Draw ${dPct.toFixed(1)}%`;
+        if (featOddsAway) featOddsAway.textContent = `Away ${aPct.toFixed(1)}%`;
+        if (featBarHome) featBarHome.style.width = `${hPct.toFixed(1)}%`;
+        if (featBarDraw) featBarDraw.style.width = `${dPct.toFixed(1)}%`;
+        if (featBarAway) featBarAway.style.width = `${aPct.toFixed(1)}%`;
+      }
+
+      if (simHome && simAway) {
+        simHome.addEventListener("input", updateOddsPreview);
+        simAway.addEventListener("input", updateOddsPreview);
+        updateOddsPreview();
+      }
+
+      ruleChips.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ruleChips.forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          const key = btn.dataset.rule || "schedule";
+          const entry = RULES[key] || RULES.schedule;
+          if (rulePanel) {
+            rulePanel.innerHTML = `<h3>${esc(entry.title)}</h3><p>${esc(entry.body)}</p>`;
+          }
+        });
+      });
+
+      function render() {
+        if (!grid) return;
+        const filtered = items.filter((t) => {
+          if (currentFilter === "all") return true;
+          if (currentFilter === "free") return t.entry_type === "free";
+          if (currentFilter === "paid") return t.entry_type === "paid";
+          if (currentFilter === "uefa_knockout") return t.format === "uefa_knockout";
+          return true;
+        });
+
+        if (badge) {
+          badge.style.display = isSampleMode ? "inline-flex" : "none";
+        }
+
+        if (!filtered.length) {
+          grid.innerHTML = `<div class="ca-card"><h3>No matching tournaments</h3><p style="color:var(--muted);font-size:0.9rem;">Try another filter above.</p></div>`;
+          return;
+        }
+
+        const authed = isAuthenticated();
+
+        grid.innerHTML = filtered.map((t) => {
+          const reg = Number(t.registered_count ?? t.squad_count ?? 0);
+          const cap = Math.max(1, Number(t.max_players || 16));
+          const pct = Math.min(100, Math.round((reg / cap) * 100));
+          const fmtLabel = t.format === "uefa_knockout" ? "UEFA Knockout" : "League (Home & Away)";
+          const assistLabel =
+            t.assist_rule === "smart_assist_only" ? "Smart Assist Only" :
+            t.assist_rule === "non_smart_assist" ? "Non-Smart Assist" : "Smart & Non-Smart";
+          const entryPill = t.entry_type === "paid"
+            ? `<span class="ca-pill ca-pill-amber">PAID${t.entry_fee ? ` · ${esc(t.entry_fee)}` : ""}</span>`
+            : `<span class="ca-pill ca-pill-emerald">FREE</span>`;
+          const unis = Array.isArray(t.allowed_universities)
+            ? t.allowed_universities.join(", ")
+            : (t.university_scope || "All Universities");
+          const rawTarget = t.is_sample
+            ? "/users/tournaments/"
+            : `/users/tournament/?id=${encodeURIComponent(t.id)}`;
+          const targetHref = authed
+            ? rawTarget
+            : `/login/?next=${encodeURIComponent(rawTarget)}`;
+
+          return `
+            <article class="ca-card">
+              <div>
+                <div style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:0.75rem;">
+                  ${entryPill}
+                  <span class="ca-pill ca-pill-cyan">${esc(fmtLabel)}</span>
+                </div>
+                <h3 style="font-size:1.14rem;margin-bottom:0.35rem;">${esc(t.title)}</h3>
+                <p style="color:var(--muted);font-size:0.84rem;">Controls: <strong style="color:var(--text);">${esc(assistLabel)}</strong></p>
+                <p style="color:var(--muted);font-size:0.84rem;">Eligibility: ${esc(unis)}</p>
+                <div style="margin-top:0.9rem;">
+                  <div class="mono" style="display:flex;justify-content:space-between;font-size:0.78rem;">
+                    <span style="color:var(--muted);">Squads</span>
+                    <strong>${reg} / ${cap}</strong>
+                  </div>
+                  <div class="ca-bar"><div style="width:${pct}%;"></div></div>
+                </div>
+              </div>
+              <a href="${targetHref}" data-requires-auth="1" class="ca-btn ca-btn-primary" style="width:100%;">
+                ${authed ? (t.is_sample ? "Explore Arena" : "View Tournament") : "Log In to Access"}
+              </a>
+            </article>
+          `;
+        }).join("");
+      }
+
+      function clearSampleAndApply(liveList, message) {
+        if (!Array.isArray(liveList) || !liveList.length) return;
+        isSampleMode = false;
+        items = liveList.map((row) => ({ ...row, is_sample: false }));
+        if (activeEl) activeEl.textContent = String(items.length);
+        if (squadsEl) {
+          const total = items.reduce((sum, t) => sum + Number(t.registered_count ?? t.squad_count ?? 0), 0);
+          squadsEl.textContent = String(total);
+        }
+        if (tickerEl && message) tickerEl.textContent = message;
+        render();
+      }
+
+      filterChips.forEach((chip) => {
+        chip.addEventListener("click", () => {
+          filterChips.forEach((c) => c.classList.remove("active"));
+          chip.classList.add("active");
+          currentFilter = chip.dataset.filter || "all";
+          render();
+        });
+      });
+
+      render();
+
+      if (isAuthenticated()) {
+        const apiBase = window.location.port === "5500" ? "http://localhost:8000" : "";
+
+        function syncFromApi(note) {
+          fetch(`${apiBase}/api/tournaments`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+              const list = Array.isArray(data) ? data : data?.tournaments;
+              if (list && list.length) {
+                clearSampleAndApply(list, note || "Live Campus Arena tournaments loaded.");
+              }
+            })
+            .catch(() => {});
+        }
+
+        syncFromApi("Live Campus Arena tournaments synced.");
+
+        try {
+          const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+          const host = window.location.port === "5500" ? "localhost:8000" : window.location.host;
+          const ws = new WebSocket(`${proto}//${host}/ws`);
+          ws.onmessage = (event) => {
+            try {
+              const payload = JSON.parse(event.data || "{}");
+              if (Array.isArray(payload.tournaments) && payload.tournaments.length) {
+                clearSampleAndApply(
+                  payload.tournaments,
+                  `LIVE [${payload.event || "UPDATE"}]: Arena data refreshed.`
+                );
+              } else if (payload.event || payload.type) {
+                syncFromApi(`LIVE [${payload.event || payload.type}]: ${payload.title || "Arena updated"}`);
+              }
+            } catch (_) {}
+          };
+        } catch (_) {}
+      }
+    })();
+  </script>
+</body>
+</html>

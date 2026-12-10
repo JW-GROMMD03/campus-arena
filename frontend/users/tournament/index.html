@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080c18">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310b981'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Arial,sans-serif' font-size='14' font-weight='800' fill='%2304120c'%3ECA%3C/text%3E%3C/svg%3E">
+  <title>Tournament · Campus Arena</title>
+  <link rel="stylesheet" href="/assets/css/app.css">
+  <style>
+    :root, [data-theme="dark"] {
+      --ca-bg: #080c18;
+      --ca-surface: #0e1525;
+      --ca-text: #f8fafc;
+      --ca-border: rgba(148, 163, 184, 0.22);
+    }
+    [data-theme="light"] {
+      --ca-bg: #f8fafc;
+      --ca-surface: #ffffff;
+      --ca-text: #0f172a;
+      --ca-border: rgba(15, 23, 42, 0.14);
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --ca-bg: #f8fafc;
+        --ca-surface: #ffffff;
+        --ca-text: #0f172a;
+        --ca-border: rgba(15, 23, 42, 0.14);
+      }
+    }
+    body {
+      background: var(--ca-bg);
+      color: var(--ca-text);
+    }
+    .ca-theme-bar {
+      display: flex;
+      justify-content: flex-end;
+      padding: 8px 0 0;
+    }
+    .ca-theme-btn {
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--ca-border);
+      background: var(--ca-surface);
+      color: var(--ca-text);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ca-squad-warning {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      color: #fbbf24;
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div id="nav"></div>
+  <div class="wrap ca-theme-bar">
+    <button type="button" class="ca-theme-btn" id="caThemeToggle">Light / Dark</button>
+  </div>
+  <main class="wrap page" id="app"></main>
+  <footer>© Campus Arena · Fair play, real-time results</footer>
+  <script>
+    (() => {
+      const key = "ca_theme";
+      const root = document.documentElement;
+      const saved = localStorage.getItem(key);
+      if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
+      const btn = document.getElementById("caThemeToggle");
+      if (btn) {
+        btn.onclick = () => {
+          const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+          root.setAttribute("data-theme", next);
+          localStorage.setItem(key, next);
+        };
+      }
+    })();
+  </script>
+  <script src="/assets/js/core.js"></script>
+  <script src="/users/js/shell.js"></script>
+  <script src="/users/js/tournament.js"></script>
+</body>
+</html>

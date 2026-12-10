@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080c18">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2310b981'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Arial,sans-serif' font-size='14' font-weight='800' fill='%2304120c'%3ECA%3C/text%3E%3C/svg%3E">
+  <title>Log in · Campus Arena</title>
+  <link rel="stylesheet" href="/assets/css/app.css">
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #080c18;
+      --card: #0e1525;
+      --surface: #131c31;
+      --txt: #f8fafc;
+      --mut: #94a3b8;
+      --bd: rgba(148, 163, 184, 0.2);
+      --acc: #10b981;
+      --acc-ink: #04120c;
+      --nav-bg: rgba(10, 15, 29, 0.94);
+    }
+
+    [data-theme="light"] {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --surface: #f8fafc;
+      --txt: #0f172a;
+      --mut: #475569;
+      --bd: rgba(15, 23, 42, 0.12);
+      --acc: #059669;
+      --acc-ink: #ffffff;
+      --nav-bg: rgba(255, 255, 255, 0.94);
+    }
+
+    body {
+      background: var(--bg) !important;
+      color: var(--txt) !important;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    /* Header / Nav adaptation */
+    #nav, #nav header, #nav nav, .nav, .topbar, header {
+      background: var(--nav-bg) !important;
+      color: var(--txt) !important;
+      border-color: var(--bd) !important;
+    }
+
+    #nav a, #nav button, .nav a, .nav button, header a, header button {
+      color: var(--txt) !important;
+    }
+
+    .ca-theme-bar {
+      display: flex;
+      justify-content: flex-end;
+      padding: 10px 0 0;
+    }
+
+    .ca-theme-btn {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--bd);
+      background: var(--card);
+      color: var(--txt);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    }
+
+    .ca-theme-btn:hover {
+      border-color: var(--acc);
+    }
+
+    /* Card, inputs & typography adaptation */
+    .card, .auth .card, .box, .panel {
+      background: var(--card) !important;
+      color: var(--txt) !important;
+      border: 1px solid var(--bd) !important;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.08) !important;
+    }
+
+    .card h1, .card h2, .card h3, label, .fld label {
+      color: var(--txt) !important;
+    }
+
+    .mut, footer {
+      color: var(--mut) !important;
+    }
+
+    input, select, textarea, .fld input {
+      background: var(--surface) !important;
+      color: var(--txt) !important;
+      border: 1px solid var(--bd) !important;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--acc) !important;
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.16);
+    }
+
+    .btn.p {
+      background: var(--acc) !important;
+      color: var(--acc-ink) !important;
+      border-color: transparent !important;
+    }
+
+    .ca-spam-red {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #dc2626;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    [data-theme="dark"] .ca-spam-red {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #fca5a5;
+    }
+
+    .ca-security-banner {
+      margin-top: 14px;
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #92400e;
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
+
+    [data-theme="dark"] .ca-security-banner {
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.38);
+      color: #fde68a;
+    }
+
+    .ca-security-banner strong {
+      color: #b45309;
+      display: block;
+      margin-bottom: 2px;
+    }
+
+    [data-theme="dark"] .ca-security-banner strong {
+      color: #fbbf24;
+    }
+
+    .auth-links-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .auth-link-btn {
+      background: none;
+      border: 0;
+      padding: 0;
+      color: var(--mut);
+      font-size: 0.84rem;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .auth-link-btn:hover {
+      color: var(--txt);
+    }
+  </style>
+</head>
+<body>
+  <div id="nav"></div>
+  <div class="wrap ca-theme-bar">
+    <button type="button" class="ca-theme-btn" id="caThemeToggle">☀️ Light / 🌙 Dark</button>
+  </div>
+  <main class="wrap page" id="app"></main>
+  <footer>© Campus Arena · Fair play, real-time results</footer>
+  <script>
+    (() => {
+      const key = "ca_theme";
+      const root = document.documentElement;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      const btn = document.getElementById("caThemeToggle");
+
+      function applyTheme(mode) {
+        const next = mode === "light" ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem(key, next);
+        if (meta) meta.setAttribute("content", next === "light" ? "#f1f5f9" : "#080c18");
+        if (btn) btn.textContent = next === "light" ? "🌙 Dark mode" : "☀️ Light mode";
+      }
+
+      const saved = localStorage.getItem(key);
+      const prefersLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+      applyTheme(saved || (prefersLight ? "light" : "dark"));
+
+      if (btn) {
+        btn.onclick = () => {
+          const current = root.getAttribute("data-theme") === "light" ? "light" : "dark";
+          applyTheme(current === "light" ? "dark" : "light");
+        };
+      }
+    })();
+  </script>
+  <script src="/assets/js/core.js"></script>
+  <script src="/users/js/shell.js"></script>
+  <script src="/users/js/login.js"></script>
+</body>
+</html>

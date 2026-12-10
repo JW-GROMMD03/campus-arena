@@ -1,0 +1,6 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+supabase>=2.10
+pydantic[email]>=2.7
+pydantic-settings>=2.3
+tzdata>=2024.1

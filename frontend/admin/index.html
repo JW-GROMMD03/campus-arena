@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080c18">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Control Room Sign In · Campus Arena</title>
+  <link rel="stylesheet" href="/assets/css/app.css">
+  <style>
+    .auth-wrap {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .auth-top {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 40;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 430px;
+      margin: 0 auto;
+      padding: 28px 26px;
+      border-radius: 18px;
+    }
+    .auth-sub {
+      margin-top: 4px;
+      font-size: 0.88rem;
+      color: var(--mut);
+    }
+    .pw-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .pw-box input {
+      padding-right: 46px;
+    }
+    .pw-toggle {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      color: var(--mut);
+      transition: color 0.15s, background 0.15s, border-color 0.15s;
+    }
+    .pw-toggle:hover,
+    .pw-toggle:focus-visible {
+      color: var(--tx);
+      background: var(--card2);
+      border-color: var(--line);
+      outline: none;
+    }
+    .auth-err {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--red);
+      background: rgba(255, 93, 108, 0.12);
+      border: 1px solid rgba(255, 93, 108, 0.35);
+    }
+    .auth-err.show {
+      display: block;
+    }
+    .auth-foot {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 0.8rem;
+      color: var(--mut);
+    }
+    .auth-foot a:hover {
+      color: var(--acc);
+    }
+  </style>
+</head>
+<body>
+  <div class="auth-top">
+    <button class="btn s" id="caThemeBtn" type="button" aria-label="Switch theme">☀️ Light</button>
+  </div>
+  <main id="app" class="auth-wrap"></main>
+  <script src="/assets/js/core.js"></script>
+  <script src="js/login.js"></script>
+</body>
+</html>

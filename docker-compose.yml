@@ -1,0 +1,14 @@
+services:
+  arena:
+    build: .
+    container_name: campus-arena
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    ports:
+      - "8000:8000"
+    # --- Development: uncomment to hot-reload code changes without rebuilding ---
+    volumes:
+       - ./backend/app:/app/backend/app
+       - ./frontend:/app/frontend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

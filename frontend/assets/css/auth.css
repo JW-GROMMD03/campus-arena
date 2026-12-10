@@ -1,0 +1,41 @@
+/* Dedicated styles for login & registration pages + Konami security notice */
+.ca-security-banner {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.ca-security-banner strong {
+  color: #fbbf24;
+  display: block;
+  margin-bottom: 3px;
+}
+
+.auth-links-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.auth-link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--mut, #94a3b8);
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-link-btn:hover {
+  color: var(--txt, #f8fafc);
+}
