@@ -37,11 +37,20 @@ async def lifespan(app):
 app = FastAPI(title="Campus Arena", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=800)
 
-origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
-allow_all = origins == ["*"]
+raw_origins = [o.strip().rstrip("/") for o in (settings.cors_origins or "").split(",") if o.strip()]
+allow_all = raw_origins == ["*"]
+if allow_all:
+    origins = ["*"]
+else:
+    required_origins = [
+        "https://campus-arena-web.onrender.com",
+        "https://campus-arena-p2xr.onrender.com",
+    ]
+    origins = list(dict.fromkeys(raw_origins + required_origins))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if allow_all else origins,
+    allow_origins=origins,
     allow_credentials=not allow_all,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],

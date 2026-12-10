@@ -54,6 +54,12 @@
   let usingSampleData = true;
   let activeFilter = "all";
 
+  function getBackendOrigin() {
+    if (window.location.origin === "https://campus-arena-p2xr.onrender.com") return "";
+    if (window.location.port === "5500") return "http://localhost:8000";
+    return "https://campus-arena-p2xr.onrender.com";
+  }
+
   function escapeHtml(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -140,7 +146,7 @@
         return `
           <article class="ca-t-card">
             <div>
-              <div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.75rem;">
+              <div style="display:flex; flex-wrap:gap:0.4rem; margin-bottom:0.75rem;">
                 ${entryTag}
                 <span class="ca-badge ca-badge-tag">${escapeHtml(formatTournamentType(t.format))}</span>
                 ${sampleTag}
@@ -189,7 +195,7 @@
   }
 
   async function fetchTournaments() {
-    const apiBase = window.location.port === "5500" ? "http://localhost:8000" : "";
+    const apiBase = getBackendOrigin();
     const endpoint = `${apiBase}/api/tournaments`;
 
     try {
@@ -223,10 +229,10 @@
   }
 
   function connectLiveTelemetry() {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.port === "5500" ? "localhost:8000" : window.location.host;
+    const base = getBackendOrigin() || window.location.origin;
+    const wsUrl = `${base.replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/ws`;
     try {
-      const ws = new WebSocket(`${protocol}//${host}/ws`);
+      const ws = new WebSocket(wsUrl);
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);

@@ -4,6 +4,9 @@ const CA = (() => {
   const K = (k) => `ca_${area}_${k}`;
   const COOKIE_KEY = `ca_auth_${area}`;
   const THEME_KEY = "ca_theme";
+  const BACKEND_URL = location.origin === "https://campus-arena-p2xr.onrender.com"
+    ? ""
+    : "https://campus-arena-p2xr.onrender.com";
 
   function setCookie(name, val, maxAge = 86400) {
     try {
@@ -120,7 +123,7 @@ const CA = (() => {
 
   async function api(path, { method = "GET", body, retry = true } = {}) {
     const tok = store.get("token");
-    const res = await fetch("/api" + path, {
+    const res = await fetch(`${BACKEND_URL}/api` + path, {
       method,
       headers: {
         "Content-Type": "application/json",
@@ -129,7 +132,7 @@ const CA = (() => {
       body: body ? JSON.stringify(body) : undefined
     });
     if (res.status === 401 && retry && store.get("refresh")) {
-      const r = await fetch("/api/auth/refresh", {
+      const r = await fetch(`${BACKEND_URL}/api/auth/refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refresh_token: store.get("refresh") })
@@ -184,7 +187,10 @@ const CA = (() => {
   let sock, backoff = 1000, pingT;
   function connect() {
     const tok = store.get("token");
-    sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${tok ? "?token=" + encodeURIComponent(tok) : ""}`);
+    const wsBase = BACKEND_URL
+      ? BACKEND_URL.replace(/^https:/, "wss:").replace(/^http:/, "ws:")
+      : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
+    sock = new WebSocket(`${wsBase}/ws${tok ? "?token=" + encodeURIComponent(tok) : ""}`);
     sock.onopen = () => {
       backoff = 1000;
       setLive(true);

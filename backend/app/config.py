@@ -9,10 +9,10 @@ class Settings(BaseSettings):
     supabase_url: str
     supabase_anon_key: str
     supabase_service_key: str
-    site_url: str = "http://localhost:8000"
+    site_url: str = "https://campus-arena-p2xr.onrender.com"
     app_tz: str = "Africa/Nairobi"
     admin_slug: str = "admin"
-    cors_origins: str = "*"
+    cors_origins: str = "https://campus-arena-web.onrender.com,https://campus-arena-p2xr.onrender.com"
 
     brevo_api_key: str | None = None
     brevo_sender_email: str | None = None
@@ -24,6 +24,7 @@ class Settings(BaseSettings):
         "supabase_anon_key",
         "supabase_service_key",
         "site_url",
+        "cors_origins",
         "brevo_api_key",
         "brevo_sender_email",
         "brevo_sender_name",
@@ -40,8 +41,15 @@ class Settings(BaseSettings):
     @classmethod
     def _clean_site_url(cls, v):
         if not v:
-            return "http://localhost:8000"
+            return "https://campus-arena-p2xr.onrender.com"
         return v.rstrip("/")
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _clean_cors_origins(cls, v):
+        if not v:
+            return "https://campus-arena-web.onrender.com,https://campus-arena-p2xr.onrender.com"
+        return v
 
     @field_validator("supabase_url")
     @classmethod

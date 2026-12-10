@@ -13,9 +13,9 @@ services:
       - key: ADMIN_SLUG
         value: Admin@13923
       - key: SITE_URL
-        sync: false
+        value: https://campus-arena-p2xr.onrender.com
       - key: CORS_ORIGINS
-        sync: false
+        value: https://campus-arena-web.onrender.com,https://campus-arena-p2xr.onrender.com
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
