@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date as dt_date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -21,6 +21,7 @@ DONE = ["completed", "admin_overridden", "auto_draw_midnight", "forfeit"]
 
 PICK_POPULARITY_BOOST = 5
 WIN_BONUS_POPULARITY = 10
+PICK_PATTERN = "^(home|draw|away|gg)$"
 
 
 def present(ts):
@@ -69,10 +70,19 @@ def _bump_popularity(squad_id: str | None, delta: int):
     db.table("tournament_squads").update({"popularity_score": max(0, cur + int(delta))}).eq("id", squad_id).execute()
 
 
+def _form_map_for_tournament(tid: str, matches: list[dict]) -> dict[str, list[str]]:
+    tbl = svc.standings(tid, matches=matches)
+    out: dict[str, list[str]] = {}
+    for rows in tbl.values():
+        for r in rows:
+            out[r["reg_id"]] = r.get("form") or []
+    return out
+
+
 def _prediction_summary(fixture_id: str, user_id: str | None = None) -> dict:
     preds = (
         db.table("squad_predictions")
-        .select("user_id,pick,supported_squad_id,won")
+        .select("user_id,pick,supported_squad_id,won,settled")
         .eq("fixture_id", fixture_id)
         .execute()
         .data
@@ -82,7 +92,8 @@ def _prediction_summary(fixture_id: str, user_id: str | None = None) -> dict:
     home_c = sum(1 for p in preds if p.get("pick") == "home")
     draw_c = sum(1 for p in preds if p.get("pick") == "draw")
     away_c = sum(1 for p in preds if p.get("pick") == "away")
-    my_pick = next((p.get("pick") for p in preds if user_id and p.get("user_id") == user_id), None)
+    gg_c = sum(1 for p in preds if p.get("pick") == "gg")
+    my_row = next((p for p in preds if user_id and p.get("user_id") == user_id), None)
     return {
         "fixture_id": fixture_id,
         "free_entry": True,
@@ -91,13 +102,23 @@ def _prediction_summary(fixture_id: str, user_id: str | None = None) -> dict:
         "home_picks": home_c,
         "draw_picks": draw_c,
         "away_picks": away_c,
+        "gg_picks": gg_c,
         "home_pct": round((home_c / total) * 100, 1) if total else 0.0,
         "draw_pct": round((draw_c / total) * 100, 1) if total else 0.0,
         "away_pct": round((away_c / total) * 100, 1) if total else 0.0,
-        "my_pick": my_pick,
+        "gg_pct": round((gg_c / total) * 100, 1) if total else 0.0,
+        "my_pick": my_row.get("pick") if my_row else None,
+        "my_settled": bool(my_row.get("settled")) if my_row else False,
+        "my_won": my_row.get("won") if my_row else None,
         "popularity_per_pick": PICK_POPULARITY_BOOST,
         "win_bonus_popularity": WIN_BONUS_POPULARITY,
     }
+
+
+def _pick_is_correct(pick: str | None, home_score: int, away_score: int, outcome: str) -> bool:
+    if pick == "gg":
+        return (home_score or 0) > 0 and (away_score or 0) > 0
+    return pick == outcome
 
 
 def settle_predictions_for_match(fixture_id: str, home_score: int, away_score: int, winner_squad_id: str | None = None):
@@ -119,7 +140,7 @@ def settle_predictions_for_match(fixture_id: str, home_score: int, away_score: i
 
     preds = db.table("squad_predictions").select("*").eq("fixture_id", fixture_id).execute().data or []
     for p in preds:
-        won = p.get("pick") == outcome
+        won = _pick_is_correct(p.get("pick"), home_score, away_score, outcome)
         if won and p.get("supported_squad_id") and not p.get("settled"):
             _bump_popularity(p["supported_squad_id"], WIN_BONUS_POPULARITY)
         db.table("squad_predictions").update({
@@ -355,6 +376,74 @@ def my_history(u: dict = Depends(current_user)):
     return cache.remember(f"mh:{u['id']}", 10, build, tags=("matches", "regs", "tournaments"))
 
 
+@router.get("/me/predictions/daily")
+def my_daily_predictions(date: str | None = None, u: dict = Depends(current_user)):
+    """Single daily container of the signed-in user's picks and settled right/wrong outcomes."""
+    target_day = str(dt_date.fromisoformat(date)) if date else str(dt_date.today())
+    user_preds = (
+        db.table("squad_predictions")
+        .select("*")
+        .eq("user_id", u["id"])
+        .order("created_at")
+        .execute()
+        .data
+        or []
+    )
+    if not user_preds:
+        return {"date": target_day, "summary": {"total": 0, "right": 0, "wrong": 0, "pending": 0}, "items": []}
+
+    fids = list({p["fixture_id"] for p in user_preds if p.get("fixture_id")})
+    fx_rows = db.table("fixtures").select("*").in_("id", fids).eq("scheduled_date", target_day).execute().data or []
+    fx_by_id = {r["id"]: r for r in enrich(fx_rows)}
+    day_preds = [p for p in user_preds if p["fixture_id"] in fx_by_id]
+
+    tids = list({fx_by_id[p["fixture_id"]]["tournament_id"] for p in day_preds})
+    t_names = {}
+    if tids:
+        for t in db.table("tournaments").select("id,title").in_("id", tids).execute().data or []:
+            t_names[t["id"]] = t["title"]
+
+    items = []
+    right_c = 0
+    wrong_c = 0
+    pending_c = 0
+    for p in day_preds:
+        m = fx_by_id[p["fixture_id"]]
+        is_done = m["status"] in DONE or bool(p.get("settled"))
+        won = p.get("won")
+        if is_done and won is not None:
+            if won:
+                right_c += 1
+            else:
+                wrong_c += 1
+            verdict = "right" if won else "wrong"
+        else:
+            pending_c += 1
+            verdict = "pending"
+
+        items.append({
+            "id": p["id"],
+            "fixture_id": p["fixture_id"],
+            "pick": p.get("pick"),
+            "settled": is_done,
+            "won": won,
+            "verdict": verdict,
+            "match": m,
+            "tournament_name": t_names.get(m["tournament_id"], ""),
+        })
+
+    return {
+        "date": target_day,
+        "summary": {
+            "total": len(items),
+            "right": right_c,
+            "wrong": wrong_c,
+            "pending": pending_c,
+        },
+        "items": items,
+    }
+
+
 # ---------------------------------------------------------------- results search (everyone)
 @router.get("/results")
 def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, ge=1), size: int = Query(20, le=50)):
@@ -384,6 +473,69 @@ def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, 
         )
         return {"items": enrich(res.data), "total": res.count or 0}
     return cache.remember(key, 15, build, tags=("matches",))
+
+
+@router.get("/predictions/panel")
+def predictions_panel(
+    date: str | None = None,
+    tournament_id: str | None = None,
+    u=Depends(optional_user),
+):
+    """All fixtures across all players for a given date, with odds, form, and fan pick totals."""
+    target_day = str(dt_date.fromisoformat(date)) if date else str(dt_date.today())
+    q = db.table("fixtures").select("*").eq("scheduled_date", target_day).order("slot_in_day")
+    if tournament_id:
+        q = q.eq("tournament_id", tournament_id)
+    raw_matches = [m for m in (q.execute().data or []) if m.get("home_squad_id") and m.get("away_squad_id")]
+    enriched = enrich(raw_matches)
+
+    tids = list({m["tournament_id"] for m in enriched})
+    t_names = {}
+    forms_by_tid: dict[str, dict[str, list[str]]] = {}
+    full_squads: dict[str, dict] = {}
+
+    if tids:
+        for t in db.table("tournaments").select("id,title,entry_type,format").in_("id", tids).execute().data or []:
+            t_names[t["id"]] = {"id": t["id"], "name": t["title"], "fee_type": t["entry_type"], "format": t["format"]}
+        for r in db.table("tournament_squads").select("*").in_("tournament_id", tids).execute().data or []:
+            full_squads[r["id"]] = r
+        for tid in tids:
+            forms_by_tid[tid] = _form_map_for_tournament(tid, svc.all_matches(tid))
+
+    pred_candidates = [
+        m for m in enriched
+        if m["status"] in ("scheduled", "postponed")
+        and m["home_squad_id"] in full_squads
+        and m["away_squad_id"] in full_squads
+    ]
+    odds_map: dict[str, dict] = {}
+    if pred_candidates:
+        computed = predictor.predict_many(
+            [(full_squads[m["home_squad_id"]], full_squads[m["away_squad_id"]]) for m in pred_candidates]
+        )
+        for m, pr in zip(pred_candidates, computed):
+            odds_map[m["id"]] = pr
+
+    user_id = u["id"] if u else None
+    for m in enriched:
+        tid = m["tournament_id"]
+        fmap = forms_by_tid.get(tid, {})
+        if m.get("home"):
+            m["home"]["form"] = fmap.get(m["home_squad_id"], [])
+        if m.get("away"):
+            m["away"]["form"] = fmap.get(m["away_squad_id"], [])
+        m["tournament"] = t_names.get(tid)
+        if m["id"] in odds_map:
+            m["prediction"] = odds_map[m["id"]]
+        elif m.get("ai_home_win_prob") is not None:
+            m["prediction"] = {
+                "home_win": float(m["ai_home_win_prob"]),
+                "draw": float(m["ai_draw_prob"]),
+                "away_win": float(m["ai_away_win_prob"]),
+            }
+        m["fan_predictions"] = _prediction_summary(m["id"], user_id)
+
+    return {"date": target_day, "matches": enriched}
 
 
 @router.get("/matches/{mid}")
@@ -419,7 +571,7 @@ def match_detail(mid: str, u=Depends(optional_user)):
 
 
 class FreePredictionBody(BaseModel):
-    pick: str = Field(pattern="^(home|draw|away)$")
+    pick: str = Field(pattern=PICK_PATTERN)
 
 
 @router.get("/matches/{mid}/predictions")
@@ -432,7 +584,7 @@ def get_match_predictions(mid: str, u=Depends(optional_user)):
 
 @router.post("/matches/{mid}/predictions")
 def submit_free_prediction(mid: str, b: FreePredictionBody, u: dict = Depends(current_user)):
-    """Place a zero-money prediction pick that raises the selected squad's popularity score."""
+    """Place a zero-money prediction pick (home, draw, away, or gg) that raises squad popularity."""
     with svc.LOCK:
         rows = db.table("fixtures").select("*").eq("id", mid).limit(1).execute().data
         if not rows:
