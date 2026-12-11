@@ -357,8 +357,8 @@ def create_tournament(b: TournamentBody, admin=Depends(require_admin)):
 @router.patch("/tournaments/{tid}")
 def edit_tournament(tid: str, b: TournamentBody, admin=Depends(require_admin)):
     t = svc.get_tournament(tid)
-    if not t or t["status"] != "registration_open":
-        raise HTTPException(409, "Only tournaments that have not started can be edited")
+    if not t or t["status"] in ("in_progress", "completed", "cancelled") or svc.has_submitted_results(tid):
+        raise HTTPException(409, "Only tournaments that have not started with no results submitted can be edited")
     data = _to_db(b)
     if b.max_players < svc.reg_count(tid):
         raise HTTPException(409, "Max players is below the number already registered")
@@ -380,9 +380,11 @@ def delete_tournament(tid: str, admin=Depends(require_admin)):
 @router.post("/tournaments/{tid}/start")
 def start_now(tid: str, admin=Depends(require_admin)):
     t = svc.get_tournament(tid)
-    if not t or t["status"] != "registration_open":
-        raise HTTPException(409, "Registration is already closed")
-    svc.audit(admin, "registration_closed_early", {"id": tid})
+    if not t or t["status"] in ("in_progress", "completed", "cancelled"):
+        raise HTTPException(409, "Tournament is already started or closed")
+    if svc.reg_count(tid) < 2:
+        raise HTTPException(409, "At least 2 squads are required to start a tournament")
+    svc.audit(admin, "tournament_started_by_admin", {"id": tid})
     svc.start_tournament(t)
     return {"ok": True}
 
@@ -441,15 +443,25 @@ def _new_reg(t, b: AddPlayer):
         )
     if t.get("entry_type") == "paid" and b.payment_status != "paid":
         raise HTTPException(402, "Entry fee payment is required before entering a paid tournament")
+    current_count = svc.reg_count(t["id"])
+    max_players = int(t.get("max_players") or 64)
+    if current_count >= max_players:
+        db.table("tournaments").update({"max_players": current_count + 1}).eq("id", t["id"]).execute()
     return db.table("tournament_squads").insert({"tournament_id": t["id"], **b.model_dump()}).execute().data[0]
 
 
 @router.post("/tournaments/{tid}/players")
 def add_player(tid: str, b: AddPlayer, admin=Depends(require_admin)):
     t = svc.get_tournament(tid)
-    if not t or t["status"] != "registration_open":
-        raise HTTPException(409, "Use 'replace' once the tournament is running")
-    row = _new_reg(t, b)
+    if not t or not svc.can_admin_add_player(t):
+        raise HTTPException(
+            409,
+            "Players can only be added before the tournament starts and before any results are submitted",
+        )
+    with svc.LOCK:
+        row = _new_reg(t, b)
+        if t.get("fixtures_generated") or svc.all_matches(tid):
+            svc.rebuild_prestart_fixtures(tid)
     svc.audit(admin, "player_added", {"tournament": tid, "squad": b.squad_name})
     svc.changed(tid, "registrations_changed")
     return api_reg(row)

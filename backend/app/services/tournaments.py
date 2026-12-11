@@ -81,6 +81,24 @@ def all_matches(tid):
                      .order("scheduled_date").order("slot_in_day").order("match_day"))
 
 
+def has_submitted_results(tid) -> bool:
+    ms = all_matches(tid)
+    return any(
+        m.get("status") in ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
+        or m.get("home_score") is not None
+        or m.get("away_score") is not None
+        for m in ms
+    )
+
+
+def can_admin_add_player(t) -> bool:
+    if not t:
+        return False
+    if t.get("status") in ("in_progress", "completed", "cancelled"):
+        return False
+    return not has_submitted_results(t["id"])
+
+
 def is_open(t, count=None) -> bool:
     if t["status"] != "registration_open":
         return False
@@ -132,6 +150,53 @@ def _rounds_to_rows(tid, stage, name, rounds, leg1_len, start):
     return rows
 
 
+def _build_fixture_rows(t, regs, start):
+    tid, fmt = t["id"], t["format"]
+    ids = [r["id"] for r in regs]
+    by_strength = [r["id"] for r in sorted(regs, key=lambda r: -r["collective_strength"])]
+    plan = fx.plan_groups(len(ids), t["group_count"], t["advance_per_group"]) if fmt == F_UEFA else None
+    effective_fmt = fmt
+    if fmt == F_UEFA and not plan:
+        effective_fmt = F_LEAGUE  # too few players for groups -> full home & away league
+    if effective_fmt == F_LEAGUE:
+        random.shuffle(ids)
+        first, second = fx.double_round_robin(ids)
+        rows = _rounds_to_rows(tid, LEAGUE, None, first + second, len(first), start)
+        return effective_fmt, t["group_count"], t["advance_per_group"], rows
+    g, adv = plan
+    rows = []
+    for i, members in enumerate(fx.snake_groups(by_strength, g)):
+        name = fx.group_name(i)
+        for rid in members:
+            db.table("tournament_squads").update({"group_name": name}).eq("id", rid).execute()
+        first, second = fx.double_round_robin(members)
+        rows += _rounds_to_rows(tid, GROUP, name, first + second, len(first), start)
+    return effective_fmt, g, adv, rows
+
+
+def rebuild_prestart_fixtures(tid):
+    """Regenerate fixtures when squads are added before the tournament starts and no results exist."""
+    with LOCK:
+        t = get_tournament(tid)
+        if not t or has_submitted_results(tid):
+            return
+        regs = active_regs(tid)
+        if len(regs) < 2:
+            return
+        tomorrow = timeutil.today() + timedelta(days=1)
+        start = max(tomorrow, parse_d(t["start_date"])) if t.get("start_date") else tomorrow
+        db.table("fixtures").delete().eq("tournament_id", tid).execute()
+        eff_fmt, g, adv, rows = _build_fixture_rows(t, regs, start)
+        _insert(rows)
+        db.table("tournaments").update({
+            "format": eff_fmt,
+            "group_count": g,
+            "advance_per_group": adv,
+            "fixtures_generated": True,
+        }).eq("id", tid).execute()
+        changed(tid)
+
+
 def start_tournament(t):
     with LOCK:
         regs = active_regs(t["id"])
@@ -142,28 +207,17 @@ def start_tournament(t):
         db.table("tournaments").update({"status": "registration_closed"}).eq("id", t["id"]).execute()
         tomorrow = timeutil.today() + timedelta(days=1)
         start = max(tomorrow, parse_d(t["start_date"])) if t.get("start_date") else tomorrow
-        tid, fmt = t["id"], t["format"]
-        ids = [r["id"] for r in regs]
-        by_strength = [r["id"] for r in sorted(regs, key=lambda r: -r["collective_strength"])]
-        plan = fx.plan_groups(len(ids), t["group_count"], t["advance_per_group"]) if fmt == F_UEFA else None
-        if fmt == F_UEFA and not plan:
-            fmt = F_LEAGUE  # too few players for groups -> full home & away league
-        if fmt == F_LEAGUE:
-            random.shuffle(ids)
-            first, second = fx.double_round_robin(ids)
-            rows = _rounds_to_rows(tid, LEAGUE, None, first + second, len(first), start)
-        else:
-            g, adv = plan
-            rows = []
-            for i, members in enumerate(fx.snake_groups(by_strength, g)):
-                name = fx.group_name(i)
-                for rid in members:
-                    db.table("tournament_squads").update({"group_name": name}).eq("id", rid).execute()
-                first, second = fx.double_round_robin(members)
-                rows += _rounds_to_rows(tid, GROUP, name, first + second, len(first), start)
-            db.table("tournaments").update({"group_count": g, "advance_per_group": adv}).eq("id", tid).execute()
+        tid = t["id"]
+        db.table("fixtures").delete().eq("tournament_id", tid).execute()
+        eff_fmt, g, adv, rows = _build_fixture_rows(t, regs, start)
         _insert(rows)
-        db.table("tournaments").update({"status": "in_progress", "format": fmt, "fixtures_generated": True}).eq("id", tid).execute()
+        db.table("tournaments").update({
+            "status": "in_progress",
+            "format": eff_fmt,
+            "group_count": g,
+            "advance_per_group": adv,
+            "fixtures_generated": True,
+        }).eq("id", tid).execute()
         audit(None, "tournament_started", {"id": tid, "players": len(regs), "matches": len(rows)})
         changed(tid, "tournaments_changed")
         advance(tid)
