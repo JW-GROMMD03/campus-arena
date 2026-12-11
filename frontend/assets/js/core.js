@@ -280,6 +280,67 @@ const CA = (() => {
     return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
   };
 
+  function predictionBar(m) {
+    if (!["scheduled", "postponed"].includes(m.status) || !m.home || !m.away) return "";
+    const fp = m.fan_predictions || {};
+    const myPick = fp.my_pick || "";
+    const total = Number(fp.total_picks || 0);
+    const homePop = Number(m.home.popularity_score || 0);
+    const awayPop = Number(m.away.popularity_score || 0);
+    return `<div class="pred-box" data-pred-match="${esc(m.id)}" style="grid-column:1/-1;margin-top:6px;padding-top:8px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px">
+      <div class="row sm" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span class="mut">Free Fan Pick (Zero Money · +5 Squad Popularity)</span>
+        <span class="mut" data-pred-stats>${total} pick${total === 1 ? "" : "s"} · Pop: ${esc(m.home.squad_name)} (${homePop}) vs ${esc(m.away.squad_name)} (${awayPop})</span>
+      </div>
+      <div class="row" style="gap:6px">
+        <button type="button" class="btn s ${myPick === "home" ? "p" : ""}" style="flex:1" data-pick="home" data-mid="${esc(m.id)}">${myPick === "home" ? "✓ Backed " : "Back "} ${esc(m.home.squad_name)}</button>
+        <button type="button" class="btn s ${myPick === "draw" ? "p" : ""}" style="min-width:74px" data-pick="draw" data-mid="${esc(m.id)}">${myPick === "draw" ? "✓ Draw" : "Draw"}</button>
+        <button type="button" class="btn s ${myPick === "away" ? "p" : ""}" style="flex:1" data-pick="away" data-mid="${esc(m.id)}">${myPick === "away" ? "✓ Backed " : "Back "} ${esc(m.away.squad_name)}</button>
+      </div>
+    </div>`;
+  }
+
+  function _paintPredictionBox(box, fp) {
+    if (!fp) return;
+    $$("[data-pick]", box).forEach((b) => {
+      const active = b.dataset.pick === fp.my_pick;
+      b.classList.toggle("p", active);
+      const raw = b.textContent.replace(/^✓\s*/, "").replace(/^Backed\s+/, "Back ");
+      b.textContent = active ? `✓ ${raw.replace(/^Back\s+/, "Backed ")}` : raw;
+    });
+    const statEl = $("[data-pred-stats]", box);
+    if (statEl) {
+      statEl.textContent = `${fp.total_picks} pick${fp.total_picks === 1 ? "" : "s"} · Home ${fp.home_pct}% · Draw ${fp.draw_pct}% · Away ${fp.away_pct}%`;
+    }
+  }
+
+  function bindPredictions(root = document) {
+    $$("[data-pred-match]", root).forEach((box) => {
+      const mid = box.dataset.predMatch;
+      api(`/matches/${mid}/predictions`)
+        .then((fp) => _paintPredictionBox(box, fp))
+        .catch(() => {});
+
+      $$("[data-pick]", box).forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const pick = btn.dataset.pick;
+          try {
+            const fp = await api(`/matches/${mid}/predictions`, {
+              method: "POST",
+              body: { pick },
+            });
+            _paintPredictionBox(box, fp);
+            toast(pick === "draw" ? "Free draw pick recorded!" : "Free pick saved! +5 Squad Popularity added.");
+          } catch (err) {
+            toast(err.message || "Sign in to place a free pick", true);
+          }
+        });
+      });
+    });
+  }
+
   const tCard = (t, base) => {
     const pct = Math.round(t.registered / t.max_players * 100);
     return `<a class="card hov col" href="${base}/tournament/?id=${t.id}"><div class="row">${feeTag(t)}${badge(t.status)}${t.registration_open ? '<span class="tag t-free">Open</span>' : ""}</div>
@@ -299,7 +360,8 @@ const CA = (() => {
       ${pr ? `<div class="odds" title="AI win probability"><i class="h" style="width:${pr.home_win}%">${Math.round(pr.home_win)}%</i><i class="d" style="width:${pr.draw}%">${Math.round(pr.draw)}%</i><i class="a" style="width:${pr.away_win}%">${Math.round(pr.away_win)}%</i></div>` : ""}
       <div class="meta">${badge(m.status)}<span>${fmtDate(m.scheduled_date)}${m.slot ? " · Match " + m.slot : ""}</span><span>${esc(m.stage_label || STAGES[m.stage])}${m.group_name ? " " + m.group_name : ""}${m.stage === "league" || m.stage === "group" ? " · Leg " + m.leg : ""}</span>
       ${m.tournament ? `<span>${esc(m.tournament.name)}</span>` : ""}${m.decided_by === "system" ? "<span>Auto draw (no result)</span>" : m.decided_by === "system_strength" ? "<span>Advanced on strength</span>" : ""}
-      ${done && m.winner_reg_id ? `<span class="win">Winner: ${esc((m.winner_reg_id === m.home_reg_id ? h : a)?.squad_name)}</span>` : ""}${o.extra ? o.extra(m) : ""}</div></div>`;
+      ${done && m.winner_reg_id ? `<span class="win">Winner: ${esc((m.winner_reg_id === m.home_reg_id ? h : a)?.squad_name)}</span>` : ""}${o.extra ? o.extra(m) : ""}</div>
+      ${predictionBar(m)}</div>`;
   }
 
   function standingsTable(rows, adv) {
@@ -343,6 +405,7 @@ const CA = (() => {
   return {
     api, store, $, $$, esc, logout, requireAuth, live, toast, modal, confirmBox, action,
     fmtDate, fmtDT, todayStr, feeTag, badge, tCard, matchCard, standingsTable, bracket, statsPanel,
+    predictionBar, bindPredictions,
     loading, qs, debounce, FORMAT, STAGES, audience, countdown, ADMIN_BASE, logo,
     getTheme, setTheme, toggleTheme, initTheme
   };

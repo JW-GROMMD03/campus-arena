@@ -37,8 +37,8 @@
   }
 
   function matchLabel(m, regsById) {
-    const h = m.home_squad_name || regsById[m.home_squad_id]?.squad_name || m.home_squad_id || "TBD";
-    const a = m.away_squad_name || regsById[m.away_squad_id]?.squad_name || m.away_squad_id || "TBD";
+    const h = m.home?.squad_name || m.home_squad_name || regsById[m.home_squad_id]?.squad_name || m.home_squad_id || "TBD";
+    const a = m.away?.squad_name || m.away_squad_name || regsById[m.away_squad_id]?.squad_name || m.away_squad_id || "TBD";
     return `${h} vs ${a}`;
   }
 
@@ -108,8 +108,8 @@
   }
 
   function openResultModal(m, regsById) {
-    const hName = m.home_squad_name || regsById[m.home_squad_id]?.squad_name || "Home";
-    const aName = m.away_squad_name || regsById[m.away_squad_id]?.squad_name || "Away";
+    const hName = m.home?.squad_name || m.home_squad_name || regsById[m.home_squad_id]?.squad_name || "Home";
+    const aName = m.away?.squad_name || m.away_squad_name || regsById[m.away_squad_id]?.squad_name || "Away";
     CA.modal(`
       <h2>Enter match result</h2>
       <p class="mut sm" style="margin:6px 0 14px"><b>${CA.esc(hName)}</b> vs <b>${CA.esc(aName)}</b></p>
@@ -162,7 +162,9 @@
   function openPostponeModal(m, regsById) {
     CA.modal(`
       <h2>Postpone league match</h2>
-      <p class="mut sm" style="margin:6px 0 14px">${CA.esc(matchLabel(m, regsById))}</p>
+      <p class="mut sm" style="margin:6px 0 14px">
+        <b>${CA.esc(matchLabel(m, regsById))}</b> · Current date: <b>${CA.esc(m.scheduled_date || "-")}</b>
+      </p>
       <form id="postponeForm">
         <div class="fld">
           <label>Duration (hours, 1 - 336)</label>
@@ -242,12 +244,13 @@
     const stages = ["ALL", ...Array.from(new Set(all.map((m) => m.stage).filter(Boolean)))];
     const filtered = all.filter((m) => {
       if (stageFilter !== "ALL" && m.stage !== stageFilter) return false;
-      if (statusFilter === "scheduled") return m.status === "scheduled";
+      if (statusFilter === "scheduled") return ["scheduled", "postponed"].includes(m.status);
+      if (statusFilter === "postponed") return m.status === "postponed";
       if (statusFilter === "played") return ["completed", "admin_overridden", "auto_draw_midnight", "forfeit"].includes(m.status);
       return true;
     });
 
-    const isLeagueFormat = t.format === "league_double_leg" || t.format === "league";
+    const isLeagueFormat = ["league_double_leg", "league"].includes(String(t.format || "").toLowerCase());
 
     return `
       <div class="card">
@@ -262,7 +265,8 @@
             </select>
             <select id="statusSel" class="inp" style="width:auto">
               <option value="ALL" ${statusFilter === "ALL" ? "selected" : ""}>All statuses</option>
-              <option value="scheduled" ${statusFilter === "scheduled" ? "selected" : ""}>Scheduled</option>
+              <option value="scheduled" ${statusFilter === "scheduled" ? "selected" : ""}>Scheduled &amp; Postponed</option>
+              <option value="postponed" ${statusFilter === "postponed" ? "selected" : ""}>Postponed only</option>
               <option value="played" ${statusFilter === "played" ? "selected" : ""}>Completed / Settled</option>
             </select>
           </div>
@@ -287,7 +291,8 @@
                     ? `${m.home_score} - ${m.away_score}`
                     : "vs";
                   const canEnter = m.status !== "bye" && Boolean(m.home_squad_id) && Boolean(m.away_squad_id);
-                  const canPostpone = canEnter && m.status === "scheduled" && isLeagueFormat && m.stage === "LEAGUE";
+                  const isLeagueStage = String(m.stage || "").toLowerCase() === "league";
+                  const canPostpone = canEnter && ["scheduled", "postponed"].includes(m.status) && isLeagueFormat && isLeagueStage;
                   return `
                     <tr>
                       <td>D${m.match_day ?? "-"} · S${m.slot_in_day ?? "-"}</td>
@@ -326,6 +331,7 @@
                   <th>Squad</th>
                   <th>Player</th>
                   <th>Strength</th>
+                  <th>Popularity</th>
                   <th>Assist</th>
                   <th>Payment</th>
                   <th>Status</th>
@@ -341,6 +347,7 @@
                       <td><b>${CA.esc(r.squad_name || "")}</b><div class="mut sm">${CA.esc(r.whatsapp_username || "")}</div></td>
                       <td>${CA.esc(p.full_name || r.user_id || "")}<div class="mut sm">${CA.esc(p.university || "")}</div></td>
                       <td>${r.collective_strength ?? "-"}</td>
+                      <td><b>${Number(r.popularity_score || 0)}</b></td>
                       <td>${r.uses_smart_assist ? "Smart Assist" : "Standard"}</td>
                       <td>${CA.esc(r.payment_status || "free")}</td>
                       <td>${CA.esc(r.status || "active")}</td>
