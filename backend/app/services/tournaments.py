@@ -21,6 +21,19 @@ COUNTED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
 F_LEAGUE, F_UEFA = "league_double_leg", "uefa_knockout"
 
 
+def normalize_university(raw: str | None) -> str:
+    if not raw:
+        return ""
+    cleaned = " ".join(str(raw).strip().split())
+    if not cleaned:
+        return ""
+    return cleaned.title()
+
+
+def university_key(raw: str | None) -> str:
+    return normalize_university(raw).lower()
+
+
 def parse_dt(v):
     d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
@@ -77,9 +90,11 @@ def is_open(t, count=None) -> bool:
 
 
 def eligible(t, user, uses_smart_assist=None):
-    unis = [u.strip().lower() for u in (t.get("allowed_universities") or []) if u.upper() != "ALL"]
-    if unis and user["university"].strip().lower() not in unis:
-        return "This tournament is only open to: " + ", ".join(t["allowed_universities"])
+    raw_unis = [u for u in (t.get("allowed_universities") or []) if str(u).strip() and str(u).strip().upper() != "ALL"]
+    unis = {university_key(u) for u in raw_unis}
+    if unis and university_key(user.get("university")) not in unis:
+        display_unis = list(dict.fromkeys(normalize_university(u) for u in raw_unis if normalize_university(u)))
+        return "This tournament is only open to: " + ", ".join(display_unis)
     if uses_smart_assist is not None:
         if t["assist_rule"] == "smart_assist_only" and not uses_smart_assist:
             return "This tournament is for Smart Assist users only"
@@ -277,7 +292,80 @@ def advance(tid):
         advance(tid)
 
 
-# ------------------------------------------------------------------ results & settlement
+# ------------------------------------------------------------------ results, postponement & settlement
+def postpone_match(match_id: str, duration_hours: int, reason: str | None = None, admin=None):
+    """Postpone a single league fixture by a duration without shifting other league matches.
+    Blocked for UEFA-format tournaments so bracket/group progression is not disrupted."""
+    with LOCK:
+        if duration_hours < 1 or duration_hours > 24 * 14:
+            raise ValueError("Duration must be between 1 and 336 hours (up to 14 days)")
+        rows = db.table("fixtures").select("*").eq("id", match_id).limit(1).execute().data
+        if not rows:
+            raise LookupError("Match not found")
+        m = rows[0]
+        if m["status"] in RESOLVED:
+            raise ValueError("Completed or resolved matches cannot be postponed")
+        t = get_tournament(m["tournament_id"])
+        if not t:
+            raise LookupError("Tournament not found")
+        if t.get("format") == F_UEFA or m.get("stage") != LEAGUE:
+            raise ValueError("Duration postponement is allowed for league competitions only, not UEFA-format tournaments")
+
+        now_utc = datetime.now(timezone.utc)
+        base_dt = max(datetime.combine(parse_d(m["scheduled_date"]), datetime.min.time(), tzinfo=timezone.utc), now_utc)
+        target_dt = base_dt + timedelta(hours=duration_hours)
+        new_day = target_dt.date()
+
+        stamp = f"[POSTPONED_UNTIL={target_dt.isoformat()}]"
+        clean_old = " | ".join(
+            part for part in str(m.get("notes") or "").split(" | ")
+            if part and not part.startswith("[POSTPONED_UNTIL=")
+        ).strip()
+        summary = f"Postponed +{duration_hours}h (until {target_dt.strftime('%Y-%m-%d %H:%M UTC')})"
+        if reason and reason.strip():
+            summary += f": {reason.strip()}"
+        merged_notes = " | ".join(p for p in (clean_old, summary, stamp) if p)[:500]
+
+        upd = {
+            "scheduled_date": str(new_day),
+            "notes": merged_notes,
+            "updated_at": now_utc.isoformat(),
+        }
+        db.table("fixtures").update(upd).eq("id", match_id).execute()
+        audit(admin, "match_postponed", {
+            "match": match_id,
+            "tournament": t["id"],
+            "duration_hours": duration_hours,
+            "scheduled_date": str(new_day),
+            "postponed_until": target_dt.isoformat(),
+            "reason": (reason or "").strip() or None,
+        })
+        changed(t["id"])
+        return {
+            "id": match_id,
+            "scheduled_date": str(new_day),
+            "duration_hours": duration_hours,
+            "postponed_until": target_dt.isoformat(),
+        }
+
+
+def _is_still_postponed(match: dict, now_utc: datetime) -> bool:
+    notes = str(match.get("notes") or "")
+    marker = "[POSTPONED_UNTIL="
+    idx = notes.find(marker)
+    if idx == -1:
+        return False
+    end_idx = notes.find("]", idx + len(marker))
+    if end_idx == -1:
+        return False
+    iso_str = notes[idx + len(marker):end_idx].strip()
+    try:
+        until_dt = parse_dt(iso_str)
+        return now_utc < until_dt
+    except Exception:
+        return False
+
+
 def clean_stats(stats):
     out = {}
     for side in ("home", "away"):
@@ -347,8 +435,9 @@ def settle_overdue():
     """Midnight rule: any fixture whose date has passed without a result is a 0-0 draw
     (knockouts cannot end level, so the higher collective strength advances)."""
     with LOCK:
+        now_utc = datetime.now(timezone.utc)
         rows = fetch_all(db.table("fixtures").select("*").eq("status", "scheduled").lt("scheduled_date", str(timeutil.today())))
-        rows = [m for m in rows if m["home_squad_id"] and m["away_squad_id"]]
+        rows = [m for m in rows if m["home_squad_id"] and m["away_squad_id"] and not _is_still_postponed(m, now_utc)]
         if not rows:
             return
         ids = list({r for m in rows for r in (m["home_squad_id"], m["away_squad_id"])})

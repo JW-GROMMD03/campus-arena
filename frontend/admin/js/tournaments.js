@@ -3,6 +3,14 @@
   const app = CA.$("#app"), B = Admin.base;
   let filterTab = "available", list = [];
 
+  function normalizeUniversity(raw) {
+    const cleaned = String(raw ?? "").trim().replace(/\s+/g, " ");
+    if (!cleaned) return "";
+    return cleaned
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
   const STRENGTH_OPTIONS = [
     ["any", "Any strength (1,000 - 3,500)"],
     ["3000_3100", "3,000 - 3,100"],
@@ -79,7 +87,7 @@
       <form id="f">
         <div class="fld"><label>Name</label><input name="name" required minlength="3" placeholder="e.g. Inter-Varsity Cup 2026"></div>
         <div class="f2">
-          <div class="fld"><label>Format</label><select name="format"><option value="league">League - home &amp; away table</option><option value="groups_knockout">Groups + knockout (UEFA style)</option></select></div>
+          <div class="fld"><label>Format</label><select name="format"><option value="league">League - home &amp; away table (postpone w/ duration allowed)</option><option value="groups_knockout">Groups + knockout (UEFA style - no duration postpone)</option></select></div>
           <div class="fld"><label>Max squads (4-64)</label><input type="number" name="max_players" min="4" max="64" value="16" required></div>
         </div>
         <div id="gopt" class="f2" style="display:none">
@@ -120,7 +128,7 @@
         </div>
         <div class="f2">
           <div class="fld"><label>Earliest start date (optional)</label><input type="date" name="start_date"></div>
-          <div class="fld"><label>Universities (comma separated - empty = all)</label><input name="universities" placeholder="Kirinyaga University, UoN"></div>
+          <div class="fld"><label>Universities (comma separated - empty = all)</label><input name="universities" placeholder="Any university name, comma separated"></div>
         </div>
         <div class="fld"><label>Prize / Competition rules note</label><input name="prize" placeholder="Optional trophy / payout note"></div>
         <div class="fld"><label>Description &amp; rules</label><textarea name="description" rows="2"></textarea></div>
@@ -156,6 +164,14 @@
 
       f.onsubmit = async (e) => {
         e.preventDefault();
+        const rawUnis = f.universities.value.split(",").map(normalizeUniversity).filter(Boolean);
+        const seen = new Set();
+        const unis = rawUnis.filter((u) => {
+          const k = u.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
         const b = Object.fromEntries(new FormData(f));
         Object.assign(b, {
           max_players: +b.max_players,
@@ -167,7 +183,7 @@
           prize_second_pct: 30,
           prize_third_pct: 20,
           third_place: f.third_place.checked,
-          universities: b.universities.split(",").map((s) => s.trim()).filter(Boolean),
+          universities: unis,
           registration_opens_at: new Date(b.registration_opens_at).toISOString(),
           registration_closes_at: new Date(b.registration_closes_at).toISOString(),
           start_date: b.start_date || null,

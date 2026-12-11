@@ -14,6 +14,7 @@ from ..config import settings
 from ..db import auth_client, db
 from ..deps import current_user
 from ..mapping import api_profile
+from ..services import tournaments as svc
 from ..ws import publish
 
 logger = logging.getLogger("campus_arena.auth")
@@ -93,7 +94,7 @@ def _send_otp_mail(to_email: str, full_name: str, otp: str, purpose: Literal["ve
     if not api_key or not sender_email:
         if settings.site_url.startswith("https://"):
             logger.error("Mail sender or API key missing in production")
-            raise HTTPException(503, "OTP unavailable. Check spam or contact support.")
+            raise HTTPException(503, "OTP unavailable. Check spam folder or contact support.")
         logger.warning("Mail key/sender unset in dev mode; OTP generated for %s", to_email)
         return
 
@@ -138,14 +139,14 @@ def _send_otp_mail(to_email: str, full_name: str, otp: str, purpose: Literal["ve
             )
     except httpx.TimeoutException:
         logger.error("Mail send timed out for %s", to_email)
-        raise HTTPException(504, "OTP timed out. Check spam or try again.")
+        raise HTTPException(504, "OTP timed out. Check spam folder or try again.")
     except httpx.HTTPError as exc:
         logger.error("Mail send failed for %s: %s", to_email, exc)
-        raise HTTPException(502, "Could not send OTP. Check spam or try again.")
+        raise HTTPException(502, "Could not send OTP. Check spam folder or try again.")
 
     if resp.status_code >= 400:
         logger.error("Mail send rejected for %s (%s): %s", to_email, resp.status_code, resp.text[:300])
-        raise HTTPException(502, "Could not send OTP. Check spam or try again.")
+        raise HTTPException(502, "Could not send OTP. Check spam folder or try again.")
 
 
 class SignUp(BaseModel):
@@ -188,6 +189,9 @@ def register(b: SignUp, request: Request):
     throttle(request, 5)
     email = b.email.strip().lower()
     phone = re.sub(r"[\s-]", "", b.phone)
+    clean_uni = svc.normalize_university(b.university)
+    if not clean_uni:
+        raise HTTPException(422, "Enter your university name.")
     if not PHONE.match(phone):
         raise HTTPException(422, "Enter a valid phone number, e.g. +254712345678")
     if db.table("profiles").select("id").eq("phone_number", phone).limit(1).execute().data:
@@ -202,7 +206,10 @@ def register(b: SignUp, request: Request):
             "options": {"email_redirect_to": f"{settings.site_url}/login/"},
         })
     except Exception as exc:
+        msg = str(exc).lower()
         logger.warning("Auth sign_up failed for %s: %s", email, exc)
+        if "rate limit" in msg:
+            raise HTTPException(429, "Signup email rate limit reached. Wait a moment or check your spam folder.")
         raise HTTPException(400, "Could not create account.")
 
     if not res.user or not res.user.identities:
@@ -214,7 +221,7 @@ def register(b: SignUp, request: Request):
         "email": email,
         "full_name": full_name,
         "phone_number": phone,
-        "university": b.university.strip(),
+        "university": clean_uni,
         "role": "player",
         "email_verified": False,
     }).execute()
@@ -227,7 +234,7 @@ def register(b: SignUp, request: Request):
     publish("dashboard_changed", {}, admin_only=True)
     return {
         "ok": True,
-        "message": f"OTP sent to {email}.",
+        "message": f"OTP sent to {email}. Check your inbox and spam folder.",
     }
 
 
@@ -247,7 +254,7 @@ def register_resend_otp(b: ResendOtpRequest, request: Request):
             _store_otp("verify", email, otp, user_id=prof["id"])
             _send_otp_mail(email, prof.get("full_name") or "Player", otp, "verify")
 
-    return {"ok": True, "message": "OTP sent."}
+    return {"ok": True, "message": "OTP sent. Check your inbox and spam folder."}
 
 
 @router.post("/register/verify-otp")
@@ -368,7 +375,7 @@ def resend(body: dict, request: Request):
                 auth_client().auth.resend({"type": "signup", "email": em})
             except Exception:
                 pass
-    return {"ok": True, "message": "OTP sent."}
+    return {"ok": True, "message": "OTP sent. Check your inbox and spam folder."}
 
 
 def _issue_reset_otp(email: str):
@@ -386,7 +393,7 @@ def reset_otp(b: ForgotPassword, request: Request):
     em = b.email.strip().lower()
     throttle(request, 3, 300, scope=f"reset:{em}")
     _issue_reset_otp(em)
-    return {"ok": True, "message": "Reset OTP sent."}
+    return {"ok": True, "message": "Reset OTP sent. Check your inbox and spam folder."}
 
 
 @router.post("/forgot")
@@ -395,7 +402,7 @@ def forgot(b: ForgotPassword, request: Request):
     em = b.email.strip().lower()
     throttle(request, 3, 300, scope=f"reset:{em}")
     _issue_reset_otp(em)
-    return {"ok": True, "message": "Reset OTP sent."}
+    return {"ok": True, "message": "Reset OTP sent. Check your inbox and spam folder."}
 
 
 @router.post("/reset-password/confirm")
@@ -419,10 +426,10 @@ def reset_password_confirm(b: ConfirmResetPassword, request: Request):
         raise HTTPException(503, "Password reset service unavailable.")
 
     try:
-        admin_api.update_user_by_id(user_id, {"password": b.new_password})
+        admin_api.update_user_by_id(user_id, {"password": b.new_password, "email_confirm": True})
     except Exception as exc:
         logger.error("Failed updating password for %s: %s", user_id, exc)
-        raise HTTPException(500, "Could not update password. Try again.")
+        raise HTTPException(502, "Could not update password. Try again.")
 
     cache.invalidate(f"u:{user_id}")
     return {"ok": True, "message": "Password updated."}
@@ -444,6 +451,12 @@ class ProfileUpdate(BaseModel):
 @me.patch("")
 def update_me(b: ProfileUpdate, u: dict = Depends(current_user)):
     data = {k: v for k, v in b.model_dump().items() if v is not None}
+    if "university" in data:
+        clean_uni = svc.normalize_university(data["university"])
+        if clean_uni:
+            data["university"] = clean_uni
+        else:
+            data.pop("university")
     if data:
         db.table("profiles").update(data).eq("id", u["id"]).execute()
         cache.invalidate(f"u:{u['id']}")

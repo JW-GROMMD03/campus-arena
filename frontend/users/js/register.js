@@ -5,6 +5,14 @@
     return;
   }
 
+  function normalizeUniversity(raw) {
+    const cleaned = String(raw ?? "").trim().replace(/\s+/g, " ");
+    if (!cleaned) return "";
+    return cleaned
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
   const app = CA.$("#app");
   let pendingEmail = "";
   let cooldownTimer = null;
@@ -19,7 +27,7 @@
           <div class="fld"><label>Email</label><input type="email" name="email" required maxlength="160" autocomplete="email"></div>
           <div class="fld"><label>Phone number</label><input name="phone" required pattern="^\\+?[0-9\\s\\-]{7,20}$" placeholder="+254712345678" autocomplete="tel"></div>
         </div>
-        <div class="fld"><label>University</label><input name="university" required minlength="2" maxlength="140" placeholder="e.g. Kirinyaga University"></div>
+        <div class="fld"><label>University</label><input name="university" required minlength="2" maxlength="140" placeholder="Enter your university name"></div>
         <div class="fld"><label>Password (min 8 chars)</label><input type="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password"></div>
         <div class="ca-security-banner">
           <strong>Konami Security Notice</strong>
@@ -44,7 +52,7 @@
         full_name: String(raw.full_name || "").trim(),
         email: String(raw.email || "").trim().toLowerCase(),
         phone: String(raw.phone || "").trim(),
-        university: String(raw.university || "").trim(),
+        university: normalizeUniversity(raw.university),
         password: String(raw.password || ""),
         verification_channel: "email_otp",
       };
@@ -52,12 +60,15 @@
       if (payload.full_name.length < 3 || payload.password.length < 8) {
         return CA.toast("Enter valid name and password (8+ chars).", true);
       }
+      if (!payload.university) {
+        return CA.toast("Enter your university.", true);
+      }
 
       b.disabled = true;
       try {
         const r = await CA.api("/auth/register", { method: "POST", body: payload });
         pendingEmail = payload.email;
-        renderOtpStep(r.message || `OTP sent to ${pendingEmail}.`);
+        renderOtpStep(r.message || `OTP sent to ${pendingEmail}. Check inbox and spam folder.`);
       } catch (err) {
         CA.toast(err.message || "Could not register.", true);
         b.disabled = false;
@@ -118,7 +129,7 @@
           method: "POST",
           body: { email: pendingEmail, channel: "email_otp" },
         });
-        CA.toast(res.message || "OTP sent.");
+        CA.toast(res.message || "OTP sent. Check your spam folder if needed.");
         startResendCooldown(resendBtn, 30);
       } catch (err) {
         CA.toast(err.message || "Resend failed.", true);

@@ -77,9 +77,19 @@ def overview():
             .execute()
             .data
         )
-        unis = {}
+        unis_counts = {}
+        unis_labels = {}
         for p in fetch_all(db.table("profiles").select("university")):
-            unis[p["university"]] = unis.get(p["university"], 0) + 1
+            norm = svc.normalize_university(p.get("university"))
+            if not norm:
+                continue
+            key = norm.lower()
+            unis_counts[key] = unis_counts.get(key, 0) + 1
+            unis_labels.setdefault(key, norm)
+        top_unis = sorted(
+            ((unis_labels[k], cnt) for k, cnt in unis_counts.items()),
+            key=lambda x: -x[1],
+        )[:8]
         return {
             "users": {
                 "total": n("profiles"),
@@ -95,7 +105,7 @@ def overview():
             },
             "today": todays,
             "recent_users": recent,
-            "universities": sorted(unis.items(), key=lambda x: -x[1])[:8],
+            "universities": top_unis,
             "audit": db.table("audit_log").select("*").order("created_at", desc=True).limit(12).execute().data,
         }
 
@@ -119,8 +129,10 @@ def users(
     query = db.table("profiles").select("*", count="exact")
     if status:
         query = query.eq("status", status)
-    if university:
-        query = query.eq("university", university)
+    if university.strip():
+        norm_uni = svc.normalize_university(university)
+        if norm_uni:
+            query = query.ilike("university", norm_uni)
     if q.strip():
         t = q.strip().replace(",", " ").replace("%", "")
         query = query.or_(
@@ -159,6 +171,9 @@ class NewUser(BaseModel):
 def add_user(b: NewUser, admin=Depends(require_admin)):
     if b.role not in ("player", "admin"):
         raise HTTPException(422, "Invalid role")
+    clean_uni = svc.normalize_university(b.university)
+    if not clean_uni:
+        raise HTTPException(422, "University is required")
     try:
         res = db.auth.admin.create_user({"email": b.email, "password": b.password, "email_confirm": True})
     except Exception as e:
@@ -169,12 +184,12 @@ def add_user(b: NewUser, admin=Depends(require_admin)):
             "email": b.email.lower(),
             "full_name": b.full_name,
             "phone_number": b.phone,
-            "university": b.university,
+            "university": clean_uni,
             "role": b.role,
             "email_verified": True,
         }
     ).execute()
-    svc.audit(admin, "user_added", {"email": b.email})
+    svc.audit(admin, "user_added", {"email": b.email, "university": clean_uni})
     _users_changed()
     return {"ok": True, "id": res.user.id}
 
@@ -191,6 +206,12 @@ def edit_user(uid: str, b: UserPatch, admin=Depends(require_admin)):
     data = {k: v for k, v in b.model_dump().items() if v is not None}
     if "phone" in data:
         data["phone_number"] = data.pop("phone")
+    if "university" in data:
+        clean_uni = svc.normalize_university(data["university"])
+        if clean_uni:
+            data["university"] = clean_uni
+        else:
+            data.pop("university")
     if data.get("role") not in (None, "player", "admin"):
         raise HTTPException(422, "Invalid role")
     if uid == admin["id"] and data.get("role") == "player":
@@ -286,6 +307,15 @@ def _to_db(b: TournamentBody):
         raise HTTPException(422, "Invalid collective strength bracket")
     if b.registration_closes_at <= b.registration_opens_at:
         raise HTTPException(422, "Registration must close after it opens")
+    clean_unis = []
+    seen_uni_keys = set()
+    for u in b.universities:
+        if str(u).strip().upper() == "ALL":
+            continue
+        norm = svc.normalize_university(u)
+        if norm and norm.lower() not in seen_uni_keys:
+            seen_uni_keys.add(norm.lower())
+            clean_unis.append(norm)
     return {
         "title": b.name.strip(),
         "description": b.description,
@@ -297,7 +327,7 @@ def _to_db(b: TournamentBody):
         "prize_second_pct": b.prize_second_pct,
         "prize_third_pct": b.prize_third_pct,
         "prize": b.prize,
-        "allowed_universities": [u.strip() for u in b.universities if u.strip()] or ["ALL"],
+        "allowed_universities": clean_unis or ["ALL"],
         "assist_rule": ASSIST_DB[b.smart_assist_filter],
         "strength_bracket": b.strength_bracket,
         "max_players": b.max_players,
@@ -484,6 +514,11 @@ class ResultBody(BaseModel):
     notes: str | None = None
 
 
+class PostponeBody(BaseModel):
+    duration_hours: int = Field(ge=1, le=336)
+    reason: str | None = None
+
+
 @router.put("/matches/{mid}/result")
 def put_result(mid: str, b: ResultBody, admin=Depends(require_admin)):
     body = {
@@ -500,6 +535,17 @@ def put_result(mid: str, b: ResultBody, admin=Depends(require_admin)):
     except (ValueError, KeyError) as e:
         raise HTTPException(422, str(e))
     return {"ok": True}
+
+
+@router.post("/matches/{mid}/postpone")
+def postpone(mid: str, b: PostponeBody, admin=Depends(require_admin)):
+    try:
+        res = svc.postpone_match(mid, b.duration_hours, b.reason, admin)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, **res}
 
 
 @router.post("/matches/{mid}/reschedule")
