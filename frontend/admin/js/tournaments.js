@@ -40,6 +40,10 @@
     return list;
   }
 
+  function canEditSquads(t) {
+    return t.status === "registration" || t.status === "upcoming" || Boolean(t.registration_open);
+  }
+
   function renderList() {
     const items = filtered();
     CA.$("#list").innerHTML = items.length
@@ -49,9 +53,10 @@
           const sysCut = +(gross * 0.1).toFixed(2);
           const net = +(gross - sysCut).toFixed(2);
           const p1 = +(net * 0.5).toFixed(2), p2 = +(net * 0.3).toFixed(2), p3 = +(net - p1 - p2).toFixed(2);
+          const editable = canEditSquads(t);
           return `
             <div class="card hov col" onclick="location.href='${B}/tournament/?id=${t.id}'">
-              <div class="row">${CA.feeTag(t)}${CA.badge(t.status)}${t.registration_open ? '<span class="tag t-free">Open</span>' : ""}</div>
+              <div class="row">${CA.feeTag(t)}${CA.badge(t.status)}${t.registration_open ? '<span class="tag t-free">Open</span>' : ""}${editable ? `<button type="button" class="btn s right" data-edit-max="${t.id}" onclick="event.stopPropagation()">Edit squads</button>` : ""}</div>
               <h3>${CA.esc(t.name)}</h3>
               <div class="mut sm">
                 ${CA.FORMAT[t.format] || CA.esc(t.format)}<br>
@@ -71,6 +76,66 @@
           `;
         }).join("")
       : `<div class="card empty" style="grid-column:1/-1">No tournaments in this view yet. Click <b>+ New tournament</b> to create one.</div>`;
+
+    CA.$$("[data-edit-max]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const t = list.find((item) => String(item.id) === String(btn.dataset.editMax));
+        if (t) editSquadLimitModal(t);
+      };
+    });
+  }
+
+  function editSquadLimitModal(t) {
+    const minAllowed = Math.max(4, Number(t.registered || 0));
+    CA.modal(`
+      <h2>Edit squad capacity</h2>
+      <p class="mut sm" style="margin:6px 0 14px">
+        <b>${CA.esc(t.name)}</b> · Currently registered: <b>${Number(t.registered || 0)}</b>
+      </p>
+      <form id="maxForm">
+        <div class="fld">
+          <label>Maximum squads (increase if more join, lower if fewer join; min ${minAllowed}, max 64)</label>
+          <input type="number" name="max_players" min="${minAllowed}" max="64" value="${Number(t.max_players || 16)}" required>
+        </div>
+        <button class="btn p" style="width:100%" type="submit">Save squad limit</button>
+      </form>
+    `, (m, close) => {
+      const f = CA.$("#maxForm", m);
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const nextMax = Number(new FormData(f).get("max_players"));
+        if (!Number.isInteger(nextMax) || nextMax < minAllowed || nextMax > 64) {
+          return CA.toast(`Enter a whole number between ${minAllowed} and 64.`, true);
+        }
+        const payload = {
+          name: t.name,
+          description: t.description ?? null,
+          format: t.format === "uefa_knockout" ? "groups_knockout" : "league",
+          fee_type: t.fee_type || "free",
+          entry_fee: t.fee_type === "paid" ? Number(t.entry_fee || 0) : 0,
+          system_fee_pct: Number(t.system_fee_pct ?? 10),
+          prize_first_pct: Number(t.prize_first_pct ?? 50),
+          prize_second_pct: Number(t.prize_second_pct ?? 30),
+          prize_third_pct: Number(t.prize_third_pct ?? 20),
+          prize: t.prize ?? null,
+          universities: Array.isArray(t.allowed_universities) ? t.allowed_universities : [],
+          smart_assist_filter: t.assist_rule === "smart_assist_only" ? "yes" : (t.assist_rule === "non_smart_assist" ? "no" : "any"),
+          strength_bracket: t.strength_bracket || "any",
+          registration_opens_at: t.registration_opens_at,
+          registration_closes_at: t.registration_closes_at,
+          max_players: nextMax,
+          start_date: t.start_date || null,
+          group_count: Number(t.group_count || 4),
+          advance_per_group: Number(t.advance_per_group || 2),
+          third_place: t.third_place !== false,
+        };
+        if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}`, { method: "PATCH", body: payload }), "Squad limit updated")) {
+          close();
+          await load();
+        }
+      };
+    });
   }
 
   const load = async () => {
