@@ -12,7 +12,7 @@ from ..mapping import ASSIST_DB, FORMAT_DB, STRENGTH_BRACKETS, api_profile, api_
 from ..services import payouts as payout_svc
 from ..services import tournaments as svc
 from ..ws import publish
-from .public import enrich, present
+from .public import enrich, present, settle_predictions_for_match
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -542,6 +542,7 @@ def put_result(mid: str, b: ResultBody, admin=Depends(require_admin)):
     }
     try:
         svc.enter_result(mid, body, admin)
+        settle_predictions_for_match(mid, b.home_score, b.away_score, b.winner_reg_id)
     except LookupError as e:
         raise HTTPException(404, str(e))
     except (ValueError, KeyError) as e:

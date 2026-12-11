@@ -11,7 +11,12 @@ T_STATUS_API = {
     "completed": "completed",
     "cancelled": "cancelled",
 }
-M_STATUS_API = {"completed": "played", "admin_overridden": "played", "auto_draw_midnight": "auto_draw"}
+M_STATUS_API = {
+    "completed": "played",
+    "admin_overridden": "played",
+    "auto_draw_midnight": "auto_draw",
+    "postponed": "postponed",
+}
 STAGE_API = {"LEAGUE": "league", "GROUP": "group", "THIRD_PLACE": "third", "FINAL": "final"}
 STAT_FIELDS = ("shots", "shots_on_target", "possession", "red_cards", "strength_snapshot")
 
@@ -58,7 +63,11 @@ def api_tournament(t):
 
 
 def api_reg(r):
-    return {**r, "created_at": r.get("joined_at")}
+    return {
+        **r,
+        "popularity_score": int(r.get("popularity_score") or 0),
+        "created_at": r.get("joined_at"),
+    }
 
 
 def api_profile(p):
@@ -105,6 +114,9 @@ def api_match(m):
         "round_no": m["match_day"],
         "stage": STAGE_API.get(m["stage"], m["stage"]),
         "status": M_STATUS_API.get(st, st),
+        "postponed_until": m.get("postponed_until"),
+        "postponement_reason": m.get("postponement_reason"),
+        "postponed_count": int(m.get("postponed_count") or 0),
         "decided_by": by,
         "stats": cols_to_stats(m),
     }

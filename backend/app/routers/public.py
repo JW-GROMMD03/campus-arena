@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -11,16 +13,26 @@ from ..services import tournaments as svc
 from ..ws import publish
 
 router = APIRouter(prefix="/api", tags=["public"])
-REG_COLS = "id,tournament_id,user_id,squad_name,whatsapp_username,collective_strength,group_name,status,uses_smart_assist"
+REG_COLS = (
+    "id,tournament_id,user_id,squad_name,whatsapp_username,collective_strength,"
+    "group_name,status,uses_smart_assist,popularity_score"
+)
 DONE = ["completed", "admin_overridden", "auto_draw_midnight", "forfeit"]
+
+PICK_POPULARITY_BOOST = 5
+WIN_BONUS_POPULARITY = 10
 
 
 def present(ts):
     """Raw tournament rows -> API shape with live squad counts."""
     if not ts:
         return ts
-    regs = fetch_all(db.table("tournament_squads").select("tournament_id").eq("status", "active")
-                     .in_("tournament_id", [t["id"] for t in ts]))
+    regs = fetch_all(
+        db.table("tournament_squads")
+        .select("tournament_id")
+        .eq("status", "active")
+        .in_("tournament_id", [t["id"] for t in ts])
+    )
     counts = {}
     for r in regs:
         counts[r["tournament_id"]] = counts.get(r["tournament_id"], 0) + 1
@@ -37,7 +49,7 @@ def enrich(ms):
     regs = {}
     for i in range(0, len(ids), 150):
         for r in db.table("tournament_squads").select(REG_COLS).in_("id", ids[i:i + 150]).execute().data:
-            regs[r["id"]] = r
+            regs[r["id"]] = api_reg(r)
     out = []
     for m in ms:
         o = api_match(m)
@@ -45,6 +57,76 @@ def enrich(ms):
         o["stage_label"] = fx.STAGE_LABEL.get(m["stage"], m["stage"])
         out.append(o)
     return out
+
+
+def _bump_popularity(squad_id: str | None, delta: int):
+    if not squad_id or not delta:
+        return
+    rows = db.table("tournament_squads").select("id,popularity_score").eq("id", squad_id).limit(1).execute().data
+    if not rows:
+        return
+    cur = int(rows[0].get("popularity_score") or 0)
+    db.table("tournament_squads").update({"popularity_score": max(0, cur + int(delta))}).eq("id", squad_id).execute()
+
+
+def _prediction_summary(fixture_id: str, user_id: str | None = None) -> dict:
+    preds = (
+        db.table("squad_predictions")
+        .select("user_id,pick,supported_squad_id,won")
+        .eq("fixture_id", fixture_id)
+        .execute()
+        .data
+        or []
+    )
+    total = len(preds)
+    home_c = sum(1 for p in preds if p.get("pick") == "home")
+    draw_c = sum(1 for p in preds if p.get("pick") == "draw")
+    away_c = sum(1 for p in preds if p.get("pick") == "away")
+    my_pick = next((p.get("pick") for p in preds if user_id and p.get("user_id") == user_id), None)
+    return {
+        "fixture_id": fixture_id,
+        "free_entry": True,
+        "money_staked": 0,
+        "total_picks": total,
+        "home_picks": home_c,
+        "draw_picks": draw_c,
+        "away_picks": away_c,
+        "home_pct": round((home_c / total) * 100, 1) if total else 0.0,
+        "draw_pct": round((draw_c / total) * 100, 1) if total else 0.0,
+        "away_pct": round((away_c / total) * 100, 1) if total else 0.0,
+        "my_pick": my_pick,
+        "popularity_per_pick": PICK_POPULARITY_BOOST,
+        "win_bonus_popularity": WIN_BONUS_POPULARITY,
+    }
+
+
+def settle_predictions_for_match(fixture_id: str, home_score: int, away_score: int, winner_squad_id: str | None = None):
+    rows = db.table("fixtures").select("*").eq("id", fixture_id).limit(1).execute().data
+    if not rows:
+        return
+    fx_row = rows[0]
+    if winner_squad_id:
+        outcome = (
+            "home" if winner_squad_id == fx_row.get("home_squad_id")
+            else ("away" if winner_squad_id == fx_row.get("away_squad_id") else "draw")
+        )
+    elif home_score > away_score:
+        outcome = "home"
+    elif away_score > home_score:
+        outcome = "away"
+    else:
+        outcome = "draw"
+
+    preds = db.table("squad_predictions").select("*").eq("fixture_id", fixture_id).execute().data or []
+    for p in preds:
+        won = p.get("pick") == outcome
+        if won and p.get("supported_squad_id") and not p.get("settled"):
+            _bump_popularity(p["supported_squad_id"], WIN_BONUS_POPULARITY)
+        db.table("squad_predictions").update({
+            "settled": True,
+            "won": won,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }).eq("id", p["id"]).execute()
 
 
 @router.get("/public/stats")
@@ -55,8 +137,12 @@ def stats():
             if col:
                 q = q.in_(col, vals)
             return q.limit(1).execute().count or 0
-        return {"players": c("profiles", "status", ["active"]), "matches": c("fixtures", "status", ["completed", "admin_overridden"]),
-                "tournaments": c("tournaments"), "live": c("tournaments", "status", ["in_progress"])}
+        return {
+            "players": c("profiles", "status", ["active"]),
+            "matches": c("fixtures", "status", ["completed", "admin_overridden"]),
+            "tournaments": c("tournaments"),
+            "live": c("tournaments", "status", ["in_progress"]),
+        }
     return cache.remember("stats", 30, build, tags=("tournaments", "matches"))
 
 
@@ -70,8 +156,12 @@ def list_tournaments(status: str | None = None):
 
 @router.get("/tournaments/{tid}")
 def tournament(tid: str, u=Depends(optional_user)):
-    t = cache.remember(f"t:{tid}", 5, lambda: (lambda r: present([r])[0] if r else None)(svc.get_tournament(tid)),
-                       tags=("tournaments", "regs"))
+    t = cache.remember(
+        f"t:{tid}",
+        5,
+        lambda: (lambda r: present([r])[0] if r else None)(svc.get_tournament(tid)),
+        tags=("tournaments", "regs"),
+    )
     if not t:
         raise HTTPException(404, "Tournament not found")
     t["my_registration"], t["eligibility_error"] = None, None
@@ -84,8 +174,37 @@ def tournament(tid: str, u=Depends(optional_user)):
 
 @router.get("/tournaments/{tid}/participants")
 def participants(tid: str):
-    return cache.remember(f"pp:{tid}", 10, lambda: db.table("tournament_squads").select(REG_COLS)
-                          .eq("tournament_id", tid).neq("status", "replaced").order("joined_at").execute().data, tags=("regs",))
+    def build():
+        rows = (
+            db.table("tournament_squads")
+            .select(REG_COLS)
+            .eq("tournament_id", tid)
+            .neq("status", "replaced")
+            .order("joined_at")
+            .execute()
+            .data
+            or []
+        )
+        return [api_reg(r) for r in rows]
+    return cache.remember(f"pp:{tid}", 10, build, tags=("regs",))
+
+
+@router.get("/tournaments/{tid}/popularity")
+def tournament_popularity(tid: str):
+    """Squad popularity leaderboard raised by zero-money fan predictions."""
+    def build():
+        rows = (
+            db.table("tournament_squads")
+            .select(REG_COLS)
+            .eq("tournament_id", tid)
+            .neq("status", "replaced")
+            .order("popularity_score", desc=True)
+            .execute()
+            .data
+            or []
+        )
+        return [api_reg(r) for r in rows]
+    return cache.remember(f"pop:{tid}", 5, build, tags=("regs", "matches"))
 
 
 @router.get("/tournaments/{tid}/matches")
@@ -102,7 +221,7 @@ def tournament_standings(tid: str):
 def tournament_predictions(tid: str):
     """Win/draw/loss odds for every unplayed fixture with both players known."""
     def build():
-        ms = [m for m in enrich(svc.all_matches(tid)) if m["status"] == "scheduled" and m["home"] and m["away"]][:200]
+        ms = [m for m in enrich(svc.all_matches(tid)) if m["status"] in ("scheduled", "postponed") and m["home"] and m["away"]][:200]
         full = {r["id"]: r for r in db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data}
         preds = predictor.predict_many([(full[m["home_squad_id"]], full[m["away_squad_id"]]) for m in ms])
         return {m["id"]: p for m, p in zip(ms, preds)}
@@ -129,17 +248,35 @@ def register(tid: str, b: RegisterBody, u: dict = Depends(current_user)):
             raise HTTPException(403, err)
         if db.table("tournament_squads").select("id").eq("tournament_id", tid).eq("user_id", u["id"]).execute().data:
             raise HTTPException(409, "You are already registered in this tournament")
-        if db.table("tournament_squads").select("id").eq("tournament_id", tid).eq("status", "active").ilike("squad_name", b.squad_name.strip()).execute().data:
+        if (
+            db.table("tournament_squads")
+            .select("id")
+            .eq("tournament_id", tid)
+            .eq("status", "active")
+            .ilike("squad_name", b.squad_name.strip())
+            .execute()
+            .data
+        ):
             raise HTTPException(409, "That squad name is already taken in this tournament")
-        row = db.table("tournament_squads").insert({
-            "tournament_id": tid, "user_id": u["id"], "whatsapp_username": b.whatsapp_username.strip(),
-            "squad_name": b.squad_name.strip(), "collective_strength": b.collective_strength,
-            "uses_smart_assist": b.uses_smart_assist,
-            "payment_status": "pending" if t["entry_type"] == "paid" else "free"}).execute().data[0]
+        row = (
+            db.table("tournament_squads")
+            .insert({
+                "tournament_id": tid,
+                "user_id": u["id"],
+                "whatsapp_username": b.whatsapp_username.strip(),
+                "squad_name": b.squad_name.strip(),
+                "collective_strength": b.collective_strength,
+                "uses_smart_assist": b.uses_smart_assist,
+                "popularity_score": 0,
+                "payment_status": "pending" if t["entry_type"] == "paid" else "free",
+            })
+            .execute()
+            .data[0]
+        )
         svc.changed(tid, "registrations_changed")
         publish("users_changed", {}, admin_only=True)
         if svc.reg_count(tid) >= t["max_players"]:
-            svc.start_tournament(t)  # full -> registration stops immediately
+            svc.start_tournament(t)
         return api_reg(row)
 
 
@@ -165,8 +302,18 @@ def my_fixtures(u: dict = Depends(current_user)):
             for m in db.table("fixtures").select("*").in_(col, ids).order("scheduled_date").execute().data:
                 ms[m["id"]] = m
         out = enrich(sorted(ms.values(), key=lambda m: (m["scheduled_date"], m["slot_in_day"] or 1)))
-        names = {t["id"]: {"id": t["id"], "name": t["title"], "fee_type": t["entry_type"]} for t in
-                 db.table("tournaments").select("id,title,entry_type").in_("id", list({m["tournament_id"] for m in out})).execute().data} if out else {}
+        names = (
+            {
+                t["id"]: {"id": t["id"], "name": t["title"], "fee_type": t["entry_type"]}
+                for t in db.table("tournaments")
+                .select("id,title,entry_type")
+                .in_("id", list({m["tournament_id"] for m in out}))
+                .execute()
+                .data
+            }
+            if out
+            else {}
+        )
         for m in out:
             m["tournament"] = names.get(m["tournament_id"])
             m["mine"] = "home" if m["home_squad_id"] in ids else "away"
@@ -188,12 +335,22 @@ def my_history(u: dict = Depends(current_user)):
             ms = [m for m in svc.all_matches(t["id"]) if r["id"] in (m["home_squad_id"], m["away_squad_id"])]
             final = next((m for m in ms if m["stage"] == "FINAL" and m["status"] in svc.RESOLVED), None)
             third = next((m for m in ms if m["stage"] == "THIRD_PLACE" and m["status"] in svc.RESOLVED), None)
-            placing = ("Champion" if final and final["winner_squad_id"] == r["id"] else "Runner-up" if final else
-                       "Third place" if third and third["winner_squad_id"] == r["id"] else None)
+            placing = (
+                "Champion" if final and final["winner_squad_id"] == r["id"]
+                else "Runner-up" if final
+                else "Third place" if third and third["winner_squad_id"] == r["id"]
+                else None
+            )
             ko = [m for m in ms if m["stage"] not in svc.GROUPED]
-            out.append({"tournament": api_tournament(t), "registration": api_reg(r), "row": row, "placing": placing,
-                        "played": sum(1 for m in ms if m["status"] in svc.COUNTED), "total": len(ms),
-                        "reached": fx.STAGE_LABEL.get(max(ko, key=lambda m: fx.KO_ORDER[m["stage"]])["stage"]) if ko else None})
+            out.append({
+                "tournament": api_tournament(t),
+                "registration": api_reg(r),
+                "row": row,
+                "placing": placing,
+                "played": sum(1 for m in ms if m["status"] in svc.COUNTED),
+                "total": len(ms),
+                "reached": fx.STAGE_LABEL.get(max(ko, key=lambda m: fx.KO_ORDER[m["stage"]])["stage"]) if ko else None,
+            })
         return out
     return cache.remember(f"mh:{u['id']}", 10, build, tags=("matches", "regs", "tournaments"))
 
@@ -209,7 +366,9 @@ def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, 
             query = query.eq("tournament_id", tournament_id)
         if q.strip():
             term = q.strip().replace(",", " ").replace("%", "")
-            rq = db.table("tournament_squads").select("id").or_(f"squad_name.ilike.%{term}%,whatsapp_username.ilike.%{term}%")
+            rq = db.table("tournament_squads").select("id").or_(
+                f"squad_name.ilike.%{term}%,whatsapp_username.ilike.%{term}%"
+            )
             if tournament_id:
                 rq = rq.eq("tournament_id", tournament_id)
             ids = [r["id"] for r in rq.limit(300).execute().data]
@@ -217,23 +376,119 @@ def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, 
                 return {"items": [], "total": 0}
             lst = ",".join(ids)
             query = query.or_(f"home_squad_id.in.({lst}),away_squad_id.in.({lst})")
-        res = query.order("scheduled_date", desc=True).order("slot_in_day", desc=True).range((page - 1) * size, page * size - 1).execute()
+        res = (
+            query.order("scheduled_date", desc=True)
+            .order("slot_in_day", desc=True)
+            .range((page - 1) * size, page * size - 1)
+            .execute()
+        )
         return {"items": enrich(res.data), "total": res.count or 0}
     return cache.remember(key, 15, build, tags=("matches",))
 
 
 @router.get("/matches/{mid}")
-def match_detail(mid: str):
+def match_detail(mid: str, u=Depends(optional_user)):
     rows = db.table("fixtures").select("*").eq("id", mid).limit(1).execute().data
     if not rows:
         raise HTTPException(404, "Match not found")
     m = enrich(rows)[0]
     t = svc.get_tournament(m["tournament_id"])
     m["tournament"] = {"id": t["id"], "name": t["title"], "fee_type": t["entry_type"]}
-    if m["home"] and m["away"] and m["status"] == "scheduled":
-        full = {r["id"]: r for r in db.table("tournament_squads").select("*").in_("id", [m["home_squad_id"], m["away_squad_id"]]).execute().data}
+    if m["home"] and m["away"] and m["status"] in ("scheduled", "postponed"):
+        full = {
+            r["id"]: r
+            for r in db.table("tournament_squads")
+            .select("*")
+            .in_("id", [m["home_squad_id"], m["away_squad_id"]])
+            .execute()
+            .data
+        }
         m["prediction"] = predictor.predict_many([(full[m["home_squad_id"]], full[m["away_squad_id"]])])[0]
     elif m["ai_home_win_prob"] is not None:
-        m["prediction"] = {"home_win": float(m["ai_home_win_prob"]), "draw": float(m["ai_draw_prob"]), "away_win": float(m["ai_away_win_prob"]),
-                           "exp_home_goals": "-", "exp_away_goals": "-", "confidence": "recorded", "factors": [m.get("ai_verdict_summary") or "Pre-match odds"]}
+        m["prediction"] = {
+            "home_win": float(m["ai_home_win_prob"]),
+            "draw": float(m["ai_draw_prob"]),
+            "away_win": float(m["ai_away_win_prob"]),
+            "exp_home_goals": "-",
+            "exp_away_goals": "-",
+            "confidence": "recorded",
+            "factors": [m.get("ai_verdict_summary") or "Pre-match odds"],
+        }
+    m["fan_predictions"] = _prediction_summary(mid, u["id"] if u else None)
     return m
+
+
+class FreePredictionBody(BaseModel):
+    pick: str = Field(pattern="^(home|draw|away)$")
+
+
+@router.get("/matches/{mid}/predictions")
+def get_match_predictions(mid: str, u=Depends(optional_user)):
+    rows = db.table("fixtures").select("id").eq("id", mid).limit(1).execute().data
+    if not rows:
+        raise HTTPException(404, "Match not found")
+    return _prediction_summary(mid, u["id"] if u else None)
+
+
+@router.post("/matches/{mid}/predictions")
+def submit_free_prediction(mid: str, b: FreePredictionBody, u: dict = Depends(current_user)):
+    """Place a zero-money prediction pick that raises the selected squad's popularity score."""
+    with svc.LOCK:
+        rows = db.table("fixtures").select("*").eq("id", mid).limit(1).execute().data
+        if not rows:
+            raise HTTPException(404, "Match not found")
+        fx_row = rows[0]
+        if fx_row.get("status") not in ("scheduled", "postponed"):
+            raise HTTPException(409, "Predictions are closed for finished or bye matches")
+        if not fx_row.get("home_squad_id") or not fx_row.get("away_squad_id"):
+            raise HTTPException(409, "Both squads must be assigned before predicting")
+
+        pick = b.pick.lower()
+        supported_squad_id = (
+            fx_row["home_squad_id"] if pick == "home"
+            else fx_row["away_squad_id"] if pick == "away"
+            else None
+        )
+        now_iso = datetime.now(timezone.utc).isoformat()
+        existing = (
+            db.table("squad_predictions")
+            .select("*")
+            .eq("fixture_id", mid)
+            .eq("user_id", u["id"])
+            .limit(1)
+            .execute()
+            .data
+        )
+        if existing:
+            prev = existing[0]
+            if prev.get("settled"):
+                raise HTTPException(409, "Prediction for this match has already been settled")
+            if prev.get("pick") != pick:
+                if prev.get("supported_squad_id"):
+                    _bump_popularity(prev["supported_squad_id"], -int(prev.get("popularity_awarded") or PICK_POPULARITY_BOOST))
+                if supported_squad_id:
+                    _bump_popularity(supported_squad_id, PICK_POPULARITY_BOOST)
+                db.table("squad_predictions").update({
+                    "pick": pick,
+                    "supported_squad_id": supported_squad_id,
+                    "popularity_awarded": PICK_POPULARITY_BOOST if supported_squad_id else 0,
+                    "updated_at": now_iso,
+                }).eq("id", prev["id"]).execute()
+        else:
+            if supported_squad_id:
+                _bump_popularity(supported_squad_id, PICK_POPULARITY_BOOST)
+            db.table("squad_predictions").insert({
+                "fixture_id": mid,
+                "tournament_id": fx_row["tournament_id"],
+                "user_id": u["id"],
+                "pick": pick,
+                "supported_squad_id": supported_squad_id,
+                "popularity_awarded": PICK_POPULARITY_BOOST if supported_squad_id else 0,
+                "settled": False,
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }).execute()
+
+        svc.changed(fx_row["tournament_id"], "registrations_changed")
+        publish("matches_changed", {"tournament_id": fx_row["tournament_id"], "fixture_id": mid})
+        return _prediction_summary(mid, u["id"])
