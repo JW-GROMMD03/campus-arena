@@ -368,7 +368,9 @@ const CA = (() => {
     const awayId = m.away_squad_id ?? m.away_reg_id;
     const winnerId = m.winner_squad_id ?? m.winner_reg_id;
     const slotNum = m.slot_in_day ?? m.slot;
-    const nm = (r, tbd) => r ? `${esc(r.squad_name)}<small>@${esc(r.whatsapp_username)} · ${r.collective_strength}</small>` : `<span class="mut">${tbd}</span>`;
+    const nm = (r, tbd) => r
+      ? `<span>${esc(r.squad_name)}</span><small>@${esc(r.whatsapp_username)} · ${r.collective_strength}</small>`
+      : `<span class="mut">${tbd}</span>`;
     const mine = (id) => o.me && id && o.me.includes(id) ? " win" : "";
     const pr = o.odds && o.odds[m.id];
     return `<div class="card m" data-id="${m.id}"><div class="tm${mine(homeId)}">${nm(h, "TBD")}</div>

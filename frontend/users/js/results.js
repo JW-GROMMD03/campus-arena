@@ -4,7 +4,22 @@
   let page = 1, q = "", tid = "";
 
   const ts = await CA.api("/tournaments").catch(() => []);
-  app.innerHTML = `<div class="head"><h1>Results archive</h1></div><div class="row" style="margin-bottom:18px"><input id="q" maxlength="100" placeholder="Search any squad or WhatsApp username..." style="flex:1;min-width:220px"><select id="t" style="width:auto;min-width:200px"><option value="">All tournaments</option>${ts.map((t) => `<option value="${encodeURIComponent(t.id)}">${CA.esc(t.name)}</option>`).join("")}</select></div><div id="out"></div>`;
+  app.innerHTML = `
+    <div class="head">
+      <div>
+        <h1>Results archive</h1>
+        <p class="mut sm" id="countMeta">Loading results...</p>
+      </div>
+    </div>
+    <div class="filter-bar">
+      <input id="q" maxlength="100" placeholder="Search any squad or WhatsApp username...">
+      <select id="t" aria-label="Filter by tournament">
+        <option value="">All tournaments</option>
+        ${ts.map((t) => `<option value="${CA.esc(t.id)}">${CA.esc(t.name)}</option>`).join("")}
+      </select>
+    </div>
+    <div id="out"></div>
+  `;
 
   async function load() {
     const gate = Shell.guardAction("results_query", 25, 60000);
@@ -14,10 +29,18 @@
     const cleanQ = String(q || "").trim().slice(0, 80);
     const r = await CA.api(`/results?q=${encodeURIComponent(cleanQ)}&tournament_id=${encodeURIComponent(tid)}&page=${page}&size=20`);
     const pages = Math.max(1, Math.ceil((r.total || 0) / 20));
+    const countEl = CA.$("#countMeta");
+    if (countEl) {
+      countEl.textContent = `${r.total || 0} result${r.total === 1 ? "" : "s"}`;
+    }
 
     CA.$("#out").innerHTML = r.items.length
-      ? `<p class="mut sm" style="margin-bottom:10px">${r.total} result${r.total === 1 ? "" : "s"}</p><div class="grid g2">${r.items.map((m) => CA.matchCard(m)).join("")}</div>
-         <div class="row" style="justify-content:center;margin-top:20px"><button class="btn s" id="pv" type="button" ${page <= 1 ? "disabled" : ""}>← Prev</button><span class="mut sm">Page ${page} of ${pages}</span><button class="btn s" id="nx" type="button" ${page >= pages ? "disabled" : ""}>Next →</button></div>`
+      ? `<div class="grid g2">${r.items.map((m) => CA.matchCard(m)).join("")}</div>
+         <div class="row" style="justify-content:center;margin-top:22px;gap:12px">
+           <button class="btn s" id="pv" type="button" ${page <= 1 ? "disabled" : ""}>← Prev</button>
+           <span class="mut sm">Page ${page} of ${pages}</span>
+           <button class="btn s" id="nx" type="button" ${page >= pages ? "disabled" : ""}>Next →</button>
+         </div>`
       : '<div class="card empty">No results found.</div>';
 
     CA.$$(".m").forEach((c) => {
