@@ -243,7 +243,7 @@ const Shell = {
     const navEl = CA.$("#nav");
     if (navEl) {
       navEl.innerHTML = `<nav class="nav"><div class="wrap">${CA.logo}
-        <div class="links row" id="links">${L("/users/dashboard/", "dashboard", "Dashboard")}${L("/users/tournaments/", "tournaments", "Tournaments")}${L("/users/fixtures/", "fixtures", "My Fixtures")}${L("/users/results/", "results", "Results")}${L("/users/history/", "history", "My Journey")}</div>
+        <div class="links row" id="links">${L("/users/dashboard/", "dashboard", "Dashboard")}${L("/users/tournaments/", "tournaments", "Tournaments")}${L("/users/fixtures/", "fixtures", "My Fixtures")}${L("/users/betting/", "betting", "Betting")}${L("/users/results/", "results", "Results")}${L("/users/history/", "history", "My Journey")}</div>
         <span class="right row">
           <button class="btn s" id="caThemeBtn" type="button">☀️ Light</button>
           <span class="live" title="Connecting..."></span>
@@ -260,7 +260,7 @@ const Shell = {
       const out = CA.$("#out");
       if (out) out.onclick = () => this.logout("/login/");
       if (!me && CA.$("#links")) {
-        CA.$("#links").innerHTML = L("/users/tournaments/", "tournaments", "Tournaments") + L("/users/results/", "results", "Results");
+        CA.$("#links").innerHTML = L("/users/tournaments/", "tournaments", "Tournaments") + L("/users/betting/", "betting", "Betting") + L("/users/results/", "results", "Results");
       }
     }
 

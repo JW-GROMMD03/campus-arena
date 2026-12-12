@@ -121,6 +121,26 @@ def _pick_is_correct(pick: str | None, home_score: int, away_score: int, outcome
     return pick == outcome
 
 
+def _evaluate_leg(leg_pick: str | None, fx_row: dict) -> bool | None:
+    if fx_row.get("status") not in DONE:
+        return None
+    hs = int(fx_row.get("home_score") or 0)
+    as_ = int(fx_row.get("away_score") or 0)
+    wid = fx_row.get("winner_squad_id")
+    if wid:
+        outcome = (
+            "home" if wid == fx_row.get("home_squad_id")
+            else ("away" if wid == fx_row.get("away_squad_id") else "draw")
+        )
+    elif hs > as_:
+        outcome = "home"
+    elif as_ > hs:
+        outcome = "away"
+    else:
+        outcome = "draw"
+    return _pick_is_correct(leg_pick, hs, as_, outcome)
+
+
 def settle_predictions_for_match(fixture_id: str, home_score: int, away_score: int, winner_squad_id: str | None = None):
     rows = db.table("fixtures").select("*").eq("id", fixture_id).limit(1).execute().data
     if not rows:
@@ -148,6 +168,46 @@ def settle_predictions_for_match(fixture_id: str, home_score: int, away_score: i
             "won": won,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).eq("id", p["id"]).execute()
+
+
+def settle_bets_and_predictions_for_match(
+    fixture_id: str,
+    home_score: int,
+    away_score: int,
+    winner_squad_id: str | None = None,
+):
+    settle_predictions_for_match(fixture_id, home_score, away_score, winner_squad_id)
+    fx_rows = db.table("fixtures").select("*").eq("id", fixture_id).limit(1).execute().data or []
+    if not fx_rows:
+        return
+    fx_row = fx_rows[0]
+    legs = db.table("user_bet_legs").select("*").eq("fixture_id", fixture_id).execute().data or []
+    if not legs:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    affected_bet_ids = set()
+
+    for leg in legs:
+        ok = _evaluate_leg(leg.get("pick"), fx_row)
+        if ok is None:
+            continue
+        db.table("user_bet_legs").update({
+            "status": "won" if ok else "lost",
+            "settled_at": now_iso,
+        }).eq("id", leg["id"]).execute()
+        affected_bet_ids.add(leg["bet_id"])
+
+    for bid in affected_bet_ids:
+        all_legs = db.table("user_bet_legs").select("status").eq("bet_id", bid).execute().data or []
+        statuses = [x.get("status") for x in all_legs]
+        if not statuses:
+            continue
+        if any(s == "lost" for s in statuses):
+            db.table("user_bets").update({"status": "lost", "settled_at": now_iso}).eq("id", bid).execute()
+        elif all(s == "won" for s in statuses):
+            db.table("user_bets").update({"status": "won", "settled_at": now_iso}).eq("id", bid).execute()
+        else:
+            db.table("user_bets").update({"status": "pending", "settled_at": None}).eq("id", bid).execute()
 
 
 @router.get("/public/stats")
@@ -212,7 +272,6 @@ def participants(tid: str):
 
 @router.get("/tournaments/{tid}/popularity")
 def tournament_popularity(tid: str):
-    """Squad popularity leaderboard raised by zero-money fan predictions."""
     def build():
         rows = (
             db.table("tournament_squads")
@@ -228,6 +287,29 @@ def tournament_popularity(tid: str):
     return cache.remember(f"pop:{tid}", 5, build, tags=("regs", "matches"))
 
 
+@router.get("/tournaments/{tid}/popularity-ranking")
+def popularity_ranking(tid: str):
+    squads = (
+        db.table("tournament_squads")
+        .select(REG_COLS)
+        .eq("tournament_id", tid)
+        .neq("status", "replaced")
+        .execute()
+        .data
+        or []
+    )
+    total_pop = sum(max(0, int(s.get("popularity_score") or 0)) for s in squads)
+    ranked = sorted(
+        [api_reg(s) for s in squads],
+        key=lambda r: (-(r.get("popularity_score") or 0), -(r.get("collective_strength") or 0)),
+    )
+    for idx, r in enumerate(ranked, 1):
+        score = max(0, int(r.get("popularity_score") or 0))
+        r["rank"] = idx
+        r["popularity_pct"] = round((score / total_pop) * 100, 1) if total_pop > 0 else 0.0
+    return {"tournament_id": tid, "total_popularity": total_pop, "rankings": ranked}
+
+
 @router.get("/tournaments/{tid}/matches")
 def tournament_matches(tid: str):
     return cache.remember(f"tm:{tid}", 5, lambda: enrich(svc.all_matches(tid)), tags=("matches", "regs"))
@@ -240,7 +322,6 @@ def tournament_standings(tid: str):
 
 @router.get("/tournaments/{tid}/predictions")
 def tournament_predictions(tid: str):
-    """Win/draw/loss odds for every unplayed fixture with both players known."""
     def build():
         ms = [m for m in enrich(svc.all_matches(tid)) if m["status"] in ("scheduled", "postponed") and m["home"] and m["away"]][:200]
         full = {r["id"]: r for r in db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data}
@@ -378,7 +459,6 @@ def my_history(u: dict = Depends(current_user)):
 
 @router.get("/me/predictions/daily")
 def my_daily_predictions(date: str | None = None, u: dict = Depends(current_user)):
-    """Single daily container of the signed-in user's picks and settled right/wrong outcomes."""
     target_day = str(dt_date.fromisoformat(date)) if date else str(dt_date.today())
     user_preds = (
         db.table("squad_predictions")
@@ -444,6 +524,140 @@ def my_daily_predictions(date: str | None = None, u: dict = Depends(current_user
     }
 
 
+# ---------------------------------------------------------------- betting slips & history
+class BetLegInput(BaseModel):
+    fixture_id: str
+    pick: str = Field(pattern=PICK_PATTERN)
+
+
+class CreateBetBody(BaseModel):
+    tournament_id: str
+    match_day: int = Field(ge=1)
+    legs: list[BetLegInput] = Field(min_length=1, max_length=30)
+
+
+@router.get("/betting/matchday")
+def betting_matchday(
+    tournament_id: str,
+    match_day: int | None = None,
+    u=Depends(optional_user),
+):
+    ms = [m for m in enrich(svc.all_matches(tournament_id)) if m.get("home") and m.get("away")]
+    days = sorted({int(m.get("match_day") or 1) for m in ms})
+    if not days:
+        return {"tournament_id": tournament_id, "match_days": [], "selected_match_day": None, "matches": []}
+    active_day = int(match_day) if match_day in days else next(
+        (d for d in days if any(int(m.get("match_day") or 1) == d and m.get("status") in ("scheduled", "postponed") for m in ms)),
+        days[-1],
+    )
+    day_matches = [m for m in ms if int(m.get("match_day") or 1) == active_day]
+    for m in day_matches:
+        m["fan_predictions"] = _prediction_summary(m["id"], u["id"] if u else None)
+    return {
+        "tournament_id": tournament_id,
+        "match_days": days,
+        "selected_match_day": active_day,
+        "matches": day_matches,
+    }
+
+
+@router.post("/betting/slips")
+def create_bet_slip(b: CreateBetBody, u: dict = Depends(current_user)):
+    with svc.LOCK:
+        t = svc.get_tournament(b.tournament_id)
+        if not t:
+            raise HTTPException(404, "Tournament not found")
+
+        seen_fids = set()
+        for leg in b.legs:
+            if leg.fixture_id in seen_fids:
+                raise HTTPException(409, "Duplicate match in the same bet slip")
+            seen_fids.add(leg.fixture_id)
+
+        rows = db.table("fixtures").select("*").in_("id", list(seen_fids)).execute().data or []
+        fx_map = {r["id"]: r for r in rows}
+        for leg in b.legs:
+            fx_row = fx_map.get(leg.fixture_id)
+            if not fx_row or fx_row.get("tournament_id") != b.tournament_id:
+                raise HTTPException(404, f"Fixture {leg.fixture_id} not found in tournament")
+            if int(fx_row.get("match_day") or 1) != b.match_day:
+                raise HTTPException(409, "All matches in a slip must belong to the selected matchday")
+            if fx_row.get("status") not in ("scheduled", "postponed"):
+                raise HTTPException(409, "One or more selected matches are already settled or closed")
+
+        bet_code = svc.generate_bet_code()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        bet_row = db.table("user_bets").insert({
+            "bet_code": bet_code,
+            "user_id": u["id"],
+            "tournament_id": b.tournament_id,
+            "match_day": b.match_day,
+            "bet_date": str(dt_date.today()),
+            "status": "pending",
+            "created_at": now_iso,
+        }).execute().data[0]
+
+        for leg in b.legs:
+            fx_row = fx_map[leg.fixture_id]
+            pick = leg.pick.lower()
+            sup_id = fx_row["home_squad_id"] if pick == "home" else (fx_row["away_squad_id"] if pick == "away" else None)
+            if sup_id:
+                _bump_popularity(sup_id, PICK_POPULARITY_BOOST)
+            db.table("user_bet_legs").insert({
+                "bet_id": bet_row["id"],
+                "fixture_id": leg.fixture_id,
+                "pick": pick,
+                "supported_squad_id": sup_id,
+                "status": "pending",
+            }).execute()
+
+        svc.changed(b.tournament_id, "registrations_changed")
+        return {"bet": bet_row, "legs_count": len(b.legs)}
+
+
+@router.get("/betting/slips")
+def list_bet_slips(
+    bucket: str = Query("current", pattern="^(current|history)$"),
+    outcome: str = Query("all", pattern="^(all|won|lost)$"),
+    date: str | None = None,
+    u: dict = Depends(current_user),
+):
+    q = db.table("user_bets").select("*").eq("user_id", u["id"]).order("created_at", desc=True)
+    if date:
+        q = q.eq("bet_date", str(dt_date.fromisoformat(date)))
+    bets = q.execute().data or []
+    if not bets:
+        return []
+
+    bet_ids = [x["id"] for x in bets]
+    legs = db.table("user_bet_legs").select("*").in_("bet_id", bet_ids).execute().data or []
+    fids = list({x["fixture_id"] for x in legs if x.get("fixture_id")})
+    fx_enriched = {}
+    if fids:
+        fx_rows = db.table("fixtures").select("*").in_("id", fids).execute().data or []
+        fx_enriched = {m["id"]: m for m in enrich(fx_rows)}
+
+    legs_by_bet: dict[str, list[dict]] = {bid: [] for bid in bet_ids}
+    for leg in legs:
+        m = fx_enriched.get(leg["fixture_id"])
+        legs_by_bet[leg["bet_id"]].append({**leg, "match": m})
+
+    out = []
+    for bet in bets:
+        st = bet.get("status") or "pending"
+        if bucket == "current" and st != "pending":
+            continue
+        if bucket == "history":
+            if st == "pending":
+                continue
+            if outcome == "won" and st != "won":
+                continue
+            if outcome == "lost" and st != "lost":
+                continue
+        out.append({**bet, "legs": legs_by_bet.get(bet["id"], [])})
+    return out
+
+
 # ---------------------------------------------------------------- results search (everyone)
 @router.get("/results")
 def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, ge=1), size: int = Query(20, le=50)):
@@ -481,7 +695,6 @@ def predictions_panel(
     tournament_id: str | None = None,
     u=Depends(optional_user),
 ):
-    """All fixtures across all players for a given date, with odds, form, and fan pick totals."""
     target_day = str(dt_date.fromisoformat(date)) if date else str(dt_date.today())
     q = db.table("fixtures").select("*").eq("scheduled_date", target_day).order("slot_in_day")
     if tournament_id:
@@ -584,7 +797,6 @@ def get_match_predictions(mid: str, u=Depends(optional_user)):
 
 @router.post("/matches/{mid}/predictions")
 def submit_free_prediction(mid: str, b: FreePredictionBody, u: dict = Depends(current_user)):
-    """Place a zero-money prediction pick (home, draw, away, or gg) that raises squad popularity."""
     with svc.LOCK:
         rows = db.table("fixtures").select("*").eq("id", mid).limit(1).execute().data
         if not rows:

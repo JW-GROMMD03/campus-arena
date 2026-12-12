@@ -363,17 +363,21 @@ const CA = (() => {
   };
 
   function matchCard(m, o = {}) {
-    const done = ["played", "auto_draw", "forfeit"].includes(m.status), h = m.home, a = m.away;
+    const done = ["played", "completed", "admin_overridden", "auto_draw", "auto_draw_midnight", "forfeit"].includes(m.status), h = m.home, a = m.away;
+    const homeId = m.home_squad_id ?? m.home_reg_id;
+    const awayId = m.away_squad_id ?? m.away_reg_id;
+    const winnerId = m.winner_squad_id ?? m.winner_reg_id;
+    const slotNum = m.slot_in_day ?? m.slot;
     const nm = (r, tbd) => r ? `${esc(r.squad_name)}<small>@${esc(r.whatsapp_username)} · ${r.collective_strength}</small>` : `<span class="mut">${tbd}</span>`;
-    const mine = (id) => o.me && o.me.includes(id) ? " win" : "";
+    const mine = (id) => o.me && id && o.me.includes(id) ? " win" : "";
     const pr = o.odds && o.odds[m.id];
-    return `<div class="card m" data-id="${m.id}"><div class="tm${mine(m.home_reg_id)}">${nm(h, "TBD")}</div>
+    return `<div class="card m" data-id="${m.id}"><div class="tm${mine(homeId)}">${nm(h, "TBD")}</div>
       <div class="sc ${done ? "" : "vs"}">${done ? `${m.home_score} - ${m.away_score}` : m.status === "bye" ? "BYE" : "VS"}</div>
-      <div class="tm a${mine(m.away_reg_id)}">${nm(a, m.status === "bye" ? "Bye" : "TBD")}</div>
+      <div class="tm a${mine(awayId)}">${nm(a, m.status === "bye" ? "Bye" : "TBD")}</div>
       ${pr ? `<div class="odds" title="AI win probability"><i class="h" style="width:${pr.home_win}%">${Math.round(pr.home_win)}%</i><i class="d" style="width:${pr.draw}%">${Math.round(pr.draw)}%</i><i class="a" style="width:${pr.away_win}%">${Math.round(pr.away_win)}%</i></div>` : ""}
-      <div class="meta">${badge(m.status)}<span>${fmtDate(m.scheduled_date)}${m.slot ? " · Match " + m.slot : ""}</span><span>${esc(m.stage_label || STAGES[m.stage])}${m.group_name ? " " + m.group_name : ""}${m.stage === "league" || m.stage === "group" ? " · Leg " + m.leg : ""}</span>
+      <div class="meta">${badge(m.status)}<span>${fmtDate(m.scheduled_date)}${slotNum ? " · Match " + slotNum : ""}</span><span>${esc(m.stage_label || STAGES[m.stage])}${m.group_name ? " " + m.group_name : ""}${m.leg && (m.stage === "league" || m.stage === "group") ? " · Leg " + m.leg : ""}</span>
       ${m.tournament ? `<span>${esc(m.tournament.name)}</span>` : ""}${m.decided_by === "system" ? "<span>Auto draw (no result)</span>" : m.decided_by === "system_strength" ? "<span>Advanced on strength</span>" : ""}
-      ${done && m.winner_reg_id ? `<span class="win">Winner: ${esc((m.winner_reg_id === m.home_reg_id ? h : a)?.squad_name)}</span>` : ""}${o.extra ? o.extra(m) : ""}</div>
+      ${done && winnerId ? `<span class="win">Winner: ${esc((winnerId === homeId ? h : a)?.squad_name)}</span>` : ""}${o.extra ? o.extra(m) : ""}</div>
       ${predictionBar(m)}</div>`;
   }
 
@@ -388,7 +392,12 @@ const CA = (() => {
     const ko = ms.filter((m) => !["league", "group"].includes(m.stage) && m.stage !== "third");
     const order = ["R64", "R32", "R16", "QF", "SF", "final"], cols = order.filter((s) => ko.some((m) => m.stage === s));
     if (!cols.length) return '<div class="empty card">The knockout bracket appears once the group stage is complete.</div>';
-    const side = (r, m) => `<div class="${m.winner_reg_id && m.winner_reg_id === r?.id ? "w" : ""}"><span>${r ? esc(r.squad_name) : "TBD"}</span><b>${["played", "auto_draw", "forfeit"].includes(m.status) ? (r?.id === m.home_reg_id ? m.home_score : m.away_score) : ""}</b></div>`;
+    const side = (r, m) => {
+      const homeId = m.home_squad_id ?? m.home_reg_id;
+      const winnerId = m.winner_squad_id ?? m.winner_reg_id;
+      const done = ["played", "completed", "admin_overridden", "auto_draw", "auto_draw_midnight", "forfeit"].includes(m.status);
+      return `<div class="${winnerId && winnerId === r?.id ? "w" : ""}"><span>${r ? esc(r.squad_name) : "TBD"}</span><b>${done ? (r?.id === homeId ? m.home_score : m.away_score) : ""}</b></div>`;
+    };
     const card = (m) => `<div class="bm">${side(m.home, m)}${m.status === "bye" ? '<div><span class="mut">Bye</span></div>' : side(m.away, m)}</div>`;
     let html = cols.map((s) => `<div class="bcol"><h4>${STAGES[s]}</h4>${ko.filter((m) => m.stage === s).sort((a, b) => a.bracket_pos - b.bracket_pos).map(card).join("")}</div>`).join("");
     const third = ms.filter((m) => m.stage === "third");

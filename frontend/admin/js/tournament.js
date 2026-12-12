@@ -13,6 +13,23 @@
   let stageFilter = "ALL";
   let statusFilter = "ALL";
 
+  const KONAMI_STAT_FIELDS = [
+    ["possession", "Possession %", 50, "0.1"],
+    ["shots", "Shots", 0, "1"],
+    ["shots_on_target", "Shots on Target", 0, "1"],
+    ["fouls", "Fouls", 0, "1"],
+    ["offsides", "Offsides", 0, "1"],
+    ["corners", "Corners", 0, "1"],
+    ["free_kicks", "Free Kicks", 0, "1"],
+    ["passes", "Passes", 0, "1"],
+    ["successful_passes", "Successful Passes", 0, "1"],
+    ["crosses", "Crosses", 0, "1"],
+    ["interceptions", "Interceptions", 0, "1"],
+    ["tackles", "Tackles", 0, "1"],
+    ["saves", "Saves", 0, "1"],
+    ["red_cards", "Red Cards", 0, "1"],
+  ];
+
   async function loadUsers() {
     if (allUsers.length) return allUsers;
     try {
@@ -40,6 +57,57 @@
     const h = m.home?.squad_name || m.home_squad_name || regsById[m.home_squad_id]?.squad_name || m.home_squad_id || "TBD";
     const a = m.away?.squad_name || m.away_squad_name || regsById[m.away_squad_id]?.squad_name || m.away_squad_id || "TBD";
     return `${h} vs ${a}`;
+  }
+
+  function parsePostponedUntil(m) {
+    if (m.postponed_until) {
+      const dt = new Date(m.postponed_until);
+      if (!Number.isNaN(dt.getTime())) return dt;
+    }
+    const notes = String(m.notes || "");
+    const marker = "[POSTPONED_UNTIL=";
+    const idx = notes.indexOf(marker);
+    if (idx === -1) return null;
+    const end = notes.indexOf("]", idx + marker.length);
+    if (end === -1) return null;
+    const dt = new Date(notes.slice(idx + marker.length, end).trim());
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  function daysBetweenTodayAnd(dateStr) {
+    if (!dateStr) return 0;
+    const todayParts = CA.todayStr().split("-").map(Number);
+    const matchParts = String(dateStr).slice(0, 10).split("-").map(Number);
+    const tUtc = Date.UTC(todayParts[0], todayParts[1] - 1, todayParts[2]);
+    const mUtc = Date.UTC(matchParts[0], matchParts[1] - 1, matchParts[2]);
+    return Math.round((tUtc - mUtc) / 86400000);
+  }
+
+  function canAdminEnterOrEditResult(m) {
+    const isSettled = ["completed", "admin_overridden", "auto_draw_midnight", "forfeit"].includes(m.status);
+    const untilDt = parsePostponedUntil(m);
+    const now = new Date();
+    const dayDiff = daysBetweenTodayAnd(m.scheduled_date);
+
+    if (dayDiff < 0 && !(untilDt && now <= untilDt)) {
+      return { allowed: false, reason: "Future matchday not arrived yet" };
+    }
+    if (untilDt) {
+      if (now > untilDt) {
+        return { allowed: false, reason: "Postponement duration expired" };
+      }
+      return { allowed: true, label: isSettled ? "Edit result" : "Enter result" };
+    }
+    if (isSettled) {
+      if (dayDiff > 2) {
+        return { allowed: false, reason: "Edit window closed (>2 days back)" };
+      }
+      return { allowed: true, label: "Edit result" };
+    }
+    if (dayDiff > 1) {
+      return { allowed: false, reason: "Entry window closed (>1 day back)" };
+    }
+    return { allowed: true, label: "Enter result" };
   }
 
   function openAddPlayerModal(t) {
@@ -111,7 +179,7 @@
     const hName = m.home?.squad_name || m.home_squad_name || regsById[m.home_squad_id]?.squad_name || "Home";
     const aName = m.away?.squad_name || m.away_squad_name || regsById[m.away_squad_id]?.squad_name || "Away";
     CA.modal(`
-      <h2>Enter match result</h2>
+      <h2>Enter match result &amp; Konami stats</h2>
       <p class="mut sm" style="margin:6px 0 14px"><b>${CA.esc(hName)}</b> vs <b>${CA.esc(aName)}</b></p>
       <form id="resForm">
         <div class="f2">
@@ -132,26 +200,53 @@
             ${m.away_squad_id ? `<option value="${m.away_squad_id}" ${m.winner_squad_id === m.away_squad_id ? "selected" : ""}>${CA.esc(aName)}</option>` : ""}
           </select>
         </div>
+        <div class="card" style="padding:10px;margin-bottom:12px">
+          <div class="sm" style="font-weight:700;margin-bottom:8px">Konami Match Stats (Home / Away)</div>
+          ${KONAMI_STAT_FIELDS.map(([k, lbl, defVal, step]) => `
+            <div class="f2" style="gap:8px;margin-bottom:6px">
+              <div class="fld" style="margin:0">
+                <label class="sm">${CA.esc(hName)} · ${CA.esc(lbl)}</label>
+                <input type="number" step="${step}" min="0" name="h_${k}" value="${m[`home_${k}`] ?? defVal}">
+              </div>
+              <div class="fld" style="margin:0">
+                <label class="sm">${CA.esc(aName)} · ${CA.esc(lbl)}</label>
+                <input type="number" step="${step}" min="0" name="a_${k}" value="${m[`away_${k}`] ?? defVal}">
+              </div>
+            </div>
+          `).join("")}
+        </div>
         <div class="fld">
           <label>Match notes (optional)</label>
           <input name="notes" value="${CA.esc(m.notes || "")}" placeholder="Optional match note">
         </div>
-        <button class="btn p" style="width:100%" type="submit">Save result</button>
+        <button class="btn p" style="width:100%" type="submit">Save result &amp; stats</button>
       </form>
     `, (modalEl, close) => {
       const f = CA.$("#resForm", modalEl);
       f.onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(f);
-        const winnerVal = String(fd.get("winner_reg_id") || "").trim() || null;
+        const buildSide = (prefix) => {
+          const obj = {};
+          KONAMI_STAT_FIELDS.forEach(([k]) => {
+            const raw = fd.get(`${prefix}_${k}`);
+            if (raw !== null && String(raw).trim() !== "") {
+              obj[k] = k === "possession" ? Number(raw) : parseInt(raw, 10);
+            }
+          });
+          return obj;
+        };
         const payload = {
           home_score: Number(fd.get("home_score")),
           away_score: Number(fd.get("away_score")),
-          winner_reg_id: winnerVal,
+          winner_reg_id: String(fd.get("winner_reg_id") || "").trim() || null,
           notes: String(fd.get("notes") || "").trim() || null,
-          stats: {},
+          stats: {
+            home: buildSide("h"),
+            away: buildSide("a"),
+          },
         };
-        if (await CA.action(() => CA.api(`/admin/matches/${m.id}/result`, { method: "PUT", body: payload }), "Result saved")) {
+        if (await CA.action(() => CA.api(`/admin/matches/${m.id}/result`, { method: "PUT", body: payload }), "Result & Konami stats saved")) {
           close();
           await load();
         }
@@ -257,7 +352,7 @@
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
           <div>
             <h3 style="margin:0">Fixtures (${filtered.length} / ${all.length})</h3>
-            <div class="mut sm">View all matches, enter results, or postpone league fixtures</div>
+            <div class="mut sm">Enter/override results (current day + 1 back, or before postponement ends), edit within current + 2 days back</div>
           </div>
           <div class="row" style="flex-wrap:wrap;gap:8px">
             <select id="stageSel" class="inp" style="width:auto">
@@ -290,9 +385,10 @@
                   const scoreText = (m.home_score !== null && m.home_score !== undefined && m.away_score !== null && m.away_score !== undefined)
                     ? `${m.home_score} - ${m.away_score}`
                     : "vs";
-                  const canEnter = m.status !== "bye" && Boolean(m.home_squad_id) && Boolean(m.away_squad_id);
+                  const hasPlayers = m.status !== "bye" && Boolean(m.home_squad_id) && Boolean(m.away_squad_id);
+                  const resRule = hasPlayers ? canAdminEnterOrEditResult(m) : { allowed: false, reason: "" };
                   const isLeagueStage = String(m.stage || "").toLowerCase() === "league";
-                  const canPostpone = canEnter && ["scheduled", "postponed"].includes(m.status) && isLeagueFormat && isLeagueStage;
+                  const canPostpone = hasPlayers && ["scheduled", "postponed"].includes(m.status) && isLeagueFormat && isLeagueStage;
                   return `
                     <tr>
                       <td>D${m.match_day ?? "-"} · S${m.slot_in_day ?? "-"}</td>
@@ -302,8 +398,12 @@
                       <td>${CA.badge ? CA.badge(m.status) : CA.esc(m.status)}</td>
                       <td>${CA.esc(m.scheduled_date || "-")}</td>
                       <td>
-                        <div class="row" style="gap:6px;flex-wrap:nowrap">
-                          ${canEnter ? `<button type="button" class="btn p s" data-result-id="${m.id}">Enter result</button>` : ""}
+                        <div class="row" style="gap:6px;flex-wrap:wrap">
+                          ${hasPlayers ? (
+                            resRule.allowed
+                              ? `<button type="button" class="btn p s" data-result-id="${m.id}">${CA.esc(resRule.label)}</button>`
+                              : `<span class="mut sm">${CA.esc(resRule.reason)}</span>`
+                          ) : ""}
                           ${canPostpone ? `<button type="button" class="btn s" data-postpone-id="${m.id}">Postpone</button>` : ""}
                         </div>
                       </td>

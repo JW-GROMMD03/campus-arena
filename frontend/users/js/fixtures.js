@@ -19,7 +19,7 @@
       upcoming: fx.filter((m) => m.status === "scheduled" && m.scheduled_date >= today),
       past: fx.filter((m) => m.status !== "scheduled").reverse(),
     };
-    const mine = [...new Set(fx.map((m) => m[m.mine + "_reg_id"]))].filter(Boolean);
+    const mine = [...new Set(fx.map((m) => m[m.mine + "_squad_id"]))].filter(Boolean);
     const o = await odds(lists.upcoming);
     const l = lists[tab] || [];
     const byDay = {};
