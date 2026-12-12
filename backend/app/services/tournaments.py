@@ -252,6 +252,31 @@ def start_tournament(t):
 
 
 # ------------------------------------------------------------------ standings
+def _match_outcome(m: dict) -> str:
+    """Return 'home', 'away', or 'draw' consistently from score and winner_squad_id."""
+    hs = int(m.get("home_score") or 0)
+    as_ = int(m.get("away_score") or 0)
+    wid = m.get("winner_squad_id")
+    hid = m.get("home_squad_id")
+    aid = m.get("away_squad_id")
+
+    if m.get("status") == "admin_overridden" and wid:
+        if wid == hid:
+            return "home"
+        if wid == aid:
+            return "away"
+
+    if hs > as_:
+        return "home"
+    if as_ > hs:
+        return "away"
+    if wid == hid:
+        return "home"
+    if wid == aid:
+        return "away"
+    return "draw"
+
+
 def standings(tid, regs=None, matches=None):
     regs = regs if regs is not None else db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data
     matches = matches if matches is not None else all_matches(tid)
@@ -273,23 +298,26 @@ def standings(tid, regs=None, matches=None):
         h, a = tbl.get(m["home_squad_id"]), tbl.get(m["away_squad_id"])
         if not h or not a:
             continue
-        hs, as_ = m["home_score"] or 0, m["away_score"] or 0
-        for me, gf, ga, mine in ((h, hs, as_, m["home_squad_id"]), (a, as_, hs, m["away_squad_id"])):
+        hs, as_ = int(m["home_score"] or 0), int(m["away_score"] or 0)
+        outcome = _match_outcome(m)
+        for side_key, me, gf, ga in (
+            ("home", h, hs, as_),
+            ("away", a, as_, hs),
+        ):
             me["p"] += 1
             me["gf"] += gf
             me["ga"] += ga
-            w = m["winner_squad_id"]
-            if w == mine:
+            if outcome == side_key:
                 me["w"] += 1
                 me["pts"] += 3
                 me["form"].append("W")
-            elif w:
-                me["l"] += 1
-                me["form"].append("L")
-            else:
+            elif outcome == "draw":
                 me["d"] += 1
                 me["pts"] += 1
                 me["form"].append("D")
+            else:
+                me["l"] += 1
+                me["form"].append("L")
     groups = defaultdict(list)
     for row in tbl.values():
         row["gd"] = row["gf"] - row["ga"]
@@ -306,8 +334,9 @@ def standings(tid, regs=None, matches=None):
 
 def sync_table(tid):
     regs = db.table("tournament_squads").select("*").eq("tournament_id", tid).execute().data
+    matches = all_matches(tid)
     cur = {r["id"]: r for r in regs}
-    for rows in standings(tid, regs).values():
+    for rows in standings(tid, regs, matches).values():
         for r in rows:
             new = {
                 "played": r["p"], "won": r["w"], "drawn": r["d"], "lost": r["l"],
@@ -592,8 +621,8 @@ def enter_result(match_id, body, admin):
 
 def settle_overdue():
     """Midnight rule:
-    - Past midnight with no result (outside active postponement): 0-0 draw with 50%/50% stats.
-    - If a knockout match is auto-resolved without a match played, higher collective_strength wins with 0 match stats."""
+- Past midnight with no result (outside active postponement): 0-0 draw with 50%/50% stats.
+- If a knockout match is auto-resolved without a match played, higher collective_strength wins with 0 match stats."""
     from ..routers.public import settle_bets_and_predictions_for_match
 
     with LOCK:
