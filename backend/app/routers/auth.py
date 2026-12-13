@@ -30,9 +30,6 @@ def _otp_ttl() -> int:
 
 
 def _admin_auth_api():
-    ac = auth_client()
-    if hasattr(ac, "auth") and hasattr(ac.auth, "admin"):
-        return ac.auth.admin
     if hasattr(db, "auth") and hasattr(db.auth, "admin"):
         return db.auth.admin
     return None
