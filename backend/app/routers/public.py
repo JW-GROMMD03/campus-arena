@@ -24,6 +24,34 @@ WIN_BONUS_POPULARITY = 10
 PICK_PATTERN = "^(home|draw|away|gg)$"
 
 
+def _calc_pass_accuracy(side_stats: dict | None) -> float | None:
+    if not isinstance(side_stats, dict):
+        return None
+    passes = side_stats.get("passes")
+    succ = side_stats.get("successful_passes")
+    if passes is None or succ is None:
+        return None
+    try:
+        p_val = float(passes)
+        s_val = float(succ)
+    except (TypeError, ValueError):
+        return None
+    if p_val <= 0:
+        return None
+    return round((s_val / p_val) * 100.0, 1)
+
+
+def _with_pass_accuracy(match_obj: dict) -> dict:
+    stats = match_obj.get("stats")
+    if isinstance(stats, dict):
+        for side in ("home", "away"):
+            if isinstance(stats.get(side), dict):
+                acc = _calc_pass_accuracy(stats[side])
+                stats[side]["pass_accuracy"] = acc
+                stats[side]["pass_accuracy_pct"] = acc
+    return match_obj
+
+
 def present(ts):
     """Raw tournament rows -> API shape with live squad counts."""
     if not ts:
@@ -56,7 +84,7 @@ def enrich(ms):
         o = api_match(m)
         o["home"], o["away"] = regs.get(m["home_squad_id"]), regs.get(m["away_squad_id"])
         o["stage_label"] = fx.STAGE_LABEL.get(m["stage"], m["stage"])
-        out.append(o)
+        out.append(_with_pass_accuracy(o))
     return out
 
 
@@ -75,8 +103,17 @@ def _form_map_for_tournament(tid: str, matches: list[dict]) -> dict[str, list[st
     out: dict[str, list[str]] = {}
     for rows in tbl.values():
         for r in rows:
-            out[r["reg_id"]] = r.get("form") or []
+            out[r["reg_id"]] = (r.get("form") or [])[-5:]
     return out
+
+
+def _attach_forms(matches: list[dict], forms_by_tid: dict[str, dict[str, list[str]]]):
+    for m in matches:
+        fmap = forms_by_tid.get(m.get("tournament_id") or "", {})
+        if m.get("home"):
+            m["home"]["form"] = fmap.get(m.get("home_squad_id"), [])
+        if m.get("away"):
+            m["away"]["form"] = fmap.get(m.get("away_squad_id"), [])
 
 
 def _prediction_summary(fixture_id: str, user_id: str | None = None) -> dict:
@@ -312,7 +349,12 @@ def popularity_ranking(tid: str):
 
 @router.get("/tournaments/{tid}/matches")
 def tournament_matches(tid: str):
-    return cache.remember(f"tm:{tid}", 5, lambda: enrich(svc.all_matches(tid)), tags=("matches", "regs"))
+    def build():
+        all_ms = svc.all_matches(tid)
+        ms = enrich(all_ms)
+        _attach_forms(ms, {tid: _form_map_for_tournament(tid, all_ms)})
+        return ms
+    return cache.remember(f"tm:{tid}", 5, build, tags=("matches", "regs"))
 
 
 @router.get("/tournaments/{tid}/standings")
@@ -542,7 +584,9 @@ def betting_matchday(
     match_day: int | None = None,
     u=Depends(optional_user),
 ):
-    ms = [m for m in enrich(svc.all_matches(tournament_id)) if m.get("home") and m.get("away")]
+    all_ms = svc.all_matches(tournament_id)
+    ms = [m for m in enrich(all_ms) if m.get("home") and m.get("away")]
+    _attach_forms(ms, {tournament_id: _form_map_for_tournament(tournament_id, all_ms)})
     days = sorted({int(m.get("match_day") or 1) for m in ms})
     if not days:
         return {"tournament_id": tournament_id, "match_days": [], "selected_match_day": None, "matches": []}
@@ -685,7 +729,11 @@ def results(q: str = "", tournament_id: str | None = None, page: int = Query(1, 
             .range((page - 1) * size, page * size - 1)
             .execute()
         )
-        return {"items": enrich(res.data), "total": res.count or 0}
+        items = enrich(res.data)
+        tids = list({m["tournament_id"] for m in items if m.get("tournament_id")})
+        forms_by_tid = {tid: _form_map_for_tournament(tid, svc.all_matches(tid)) for tid in tids}
+        _attach_forms(items, forms_by_tid)
+        return {"items": items, "total": res.count or 0}
     return cache.remember(key, 15, build, tags=("matches",))
 
 
@@ -730,13 +778,9 @@ def predictions_panel(
             odds_map[m["id"]] = pr
 
     user_id = u["id"] if u else None
+    _attach_forms(enriched, forms_by_tid)
     for m in enriched:
         tid = m["tournament_id"]
-        fmap = forms_by_tid.get(tid, {})
-        if m.get("home"):
-            m["home"]["form"] = fmap.get(m["home_squad_id"], [])
-        if m.get("away"):
-            m["away"]["form"] = fmap.get(m["away_squad_id"], [])
         m["tournament"] = t_names.get(tid)
         if m["id"] in odds_map:
             m["prediction"] = odds_map[m["id"]]
@@ -757,7 +801,9 @@ def match_detail(mid: str, u=Depends(optional_user)):
     if not rows:
         raise HTTPException(404, "Match not found")
     m = enrich(rows)[0]
-    t = svc.get_tournament(m["tournament_id"])
+    tid = m["tournament_id"]
+    _attach_forms([m], {tid: _form_map_for_tournament(tid, svc.all_matches(tid))})
+    t = svc.get_tournament(tid)
     m["tournament"] = {"id": t["id"], "name": t["title"], "fee_type": t["entry_type"]}
     if m["home"] and m["away"] and m["status"] in ("scheduled", "postponed"):
         full = {

@@ -74,6 +74,19 @@ def api_profile(p):
     return {**p, "phone": p.get("phone_number")}
 
 
+def _pass_accuracy_pct(passes_val, succ_val):
+    if passes_val is None or succ_val is None:
+        return None
+    try:
+        p = float(passes_val)
+        s = float(succ_val)
+    except (TypeError, ValueError):
+        return None
+    if p <= 0:
+        return None
+    return round((s / p) * 100.0, 1)
+
+
 def cols_to_stats(m):
     out = {}
     for side in ("home", "away"):
@@ -82,6 +95,13 @@ def cols_to_stats(m):
             for k in STAT_FIELDS
             if m.get(f"{side}_{k}") is not None
         }
+        if m.get(f"{side}_passes") is not None:
+            s["passes"] = int(m[f"{side}_passes"])
+        if m.get(f"{side}_successful_passes") is not None:
+            s["successful_passes"] = int(m[f"{side}_successful_passes"])
+        acc = _pass_accuracy_pct(m.get(f"{side}_passes"), m.get(f"{side}_successful_passes"))
+        if acc is not None:
+            s["pass_accuracy"] = acc
         out[side] = s
     return out if any(out.values()) else {}
 
