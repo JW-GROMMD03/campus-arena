@@ -53,6 +53,48 @@
     return !["in_progress", "completed", "cancelled"].includes(t.status) && !hasAnyResult(matches);
   }
 
+  function canEndLeague(t) {
+    return Boolean(t) && !["completed", "cancelled"].includes(String(t.status || "").toLowerCase());
+  }
+
+  function openEndLeagueModal(t) {
+    const choices = [
+      { value: "none", label: "None — End now & award #1 winner badge" },
+      { value: "2", label: "Top 2 — Single game (2 matches/day)" },
+      { value: "4", label: "Top 4 — Single round-robin (2 matches/day, #4 stays #4)" },
+      { value: "6", label: "Top 6 — Single round-robin (2 matches/day, #6 stays #6)" },
+      { value: "8", label: "Top 8 — Single round-robin (2 matches/day, #8 stays #8)" },
+    ];
+
+    CA.modal(`
+      <h2>End league: ${CA.esc(t.name || t.title || "")}</h2>
+      <p class="mut sm" style="margin:6px 0 14px">
+        Remaining unplayed fixtures not in the draw will be cancelled so non-selected squads stay where they are. Selected squads continue with their current points at 2 matches per day (single leg).
+      </p>
+      <form id="endLeagueForm">
+        <div class="fld">
+          <label for="endLeagueDrawSize">How many teams to put on a draw?</label>
+          <select id="endLeagueDrawSize" name="draw_size">
+            ${choices.map((c) => `<option value="${c.value}">${CA.esc(c.label)}</option>`).join("")}
+          </select>
+        </div>
+        <button class="btn p" style="width:100%" type="submit">Apply End League</button>
+      </form>
+    `, (modalEl, close) => {
+      const f = CA.$("#endLeagueForm", modalEl);
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const raw = CA.$("#endLeagueDrawSize", modalEl).value;
+        const payload = { draw_size: raw === "none" ? "none" : Number(raw) };
+        const toastMsg = raw === "none" ? "League ended & winner crowned" : `End-league draw set for top ${raw}`;
+        if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}/end-league`, { method: "POST", body: payload }), toastMsg)) {
+          close();
+          await load();
+        }
+      };
+    });
+  }
+
   function matchLabel(m, regsById) {
     const h = m.home?.squad_name || m.home_squad_name || regsById[m.home_squad_id]?.squad_name || m.home_squad_id || "TBD";
     const a = m.away?.squad_name || m.away_squad_name || regsById[m.away_squad_id]?.squad_name || m.away_squad_id || "TBD";
@@ -316,7 +358,11 @@
               ${(rows || []).map((r) => `
                 <tr>
                   <td>${r.pos ?? "-"}</td>
-                  <td><b>${CA.esc(r.squad_name || "")}</b> <span class="mut sm">(${CA.esc(r.status || "active")})</span></td>
+                  <td>
+                    <b>${CA.esc(r.squad_name || "")}</b>
+                    ${r.is_champion ? ' <span class="tag t-free">🏆 Winner</span>' : ""}
+                    <span class="mut sm">(${CA.esc(r.status || "active")})</span>
+                  </td>
                   <td>${r.p ?? 0}</td>
                   <td>${r.w ?? 0}</td>
                   <td>${r.d ?? 0}</td>
@@ -473,6 +519,7 @@
     const regsById = Object.fromEntries(regs.map((r) => [r.id, r]));
     const notStarted = isNotStarted(t, matches);
     const canStart = notStarted && regs.length >= 2;
+    const showEndLeague = canEndLeague(t);
 
     app.innerHTML = `
       <div class="head" style="flex-wrap:wrap;gap:12px">
@@ -493,6 +540,7 @@
         <div class="row" style="gap:8px;flex-wrap:wrap">
           ${notStarted ? `<button type="button" class="btn p" id="btnAddPlayer">+ Add player</button>` : ""}
           ${canStart ? `<button type="button" class="btn p" id="btnStartNow">Start &amp; generate fixtures</button>` : ""}
+          ${showEndLeague ? `<button type="button" class="btn s" id="btnEndLeague">🏁 End League</button>` : ""}
           ${t.status !== "cancelled" && t.status !== "completed" ? `<button type="button" class="btn s" id="btnCancelTourney">Cancel</button>` : ""}
           <button type="button" class="btn d" id="btnDeleteTourney">Delete</button>
         </div>
@@ -532,6 +580,10 @@
       if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}/start`, { method: "POST" }), "Tournament started & fixtures generated")) {
         await load();
       }
+    });
+
+    CA.$("#btnEndLeague")?.addEventListener("click", () => {
+      openEndLeagueModal(t);
     });
 
     CA.$("#btnCancelTourney")?.addEventListener("click", async () => {
