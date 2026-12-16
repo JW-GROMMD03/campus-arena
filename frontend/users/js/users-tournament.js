@@ -45,8 +45,19 @@
     render();
   }
 
+  function winnerTag(row, idx) {
+    const isChamp = Boolean(row?.is_champion) || (T?.status === "completed" && (row?.pos === 1 || idx === 0));
+    return isChamp ? ' <span class="tag t-free">🏆 Winner</span>' : "";
+  }
+
+  function renderStandingsRows(rows, adv) {
+    return `<div class="scroll card" style="padding:0"><table class="tbl"><tr><th>#</th><th>Squad</th><th class="n">P</th><th class="n">W</th><th class="n">D</th><th class="n">L</th><th class="n">GF</th><th class="n">GA</th><th class="n">GD</th><th class="n">Pts</th></tr>${rows.map((r, i) => `<tr class="${adv && i < adv ? "qual" : ""}"><td class="n">${CA.esc(r.pos ?? i + 1)}</td><td><b>${CA.esc(r.squad_name)}</b>${winnerTag(r, i)}</td><td class="n">${CA.esc(r.p)}</td><td class="n">${CA.esc(r.w)}</td><td class="n">${CA.esc(r.d)}</td><td class="n">${CA.esc(r.l)}</td><td class="n">${CA.esc(r.gf)}</td><td class="n">${CA.esc(r.ga)}</td><td class="n">${CA.esc(r.gd)}</td><td class="n"><b>${CA.esc(r.pts)}</b></td></tr>`).join("")}</table></div>`;
+  }
+
   function head() {
     const r = T.my_registration, openReg = canRegisterNow();
+    const firstTableRows = Object.values(tables || {})[0] || [];
+    const champRow = firstTableRows.find((row) => row.is_champion) || (T.status === "completed" ? firstTableRows[0] : null);
     let cta = "";
     if (r) {
       cta = `<span class="tag t-free">✓ You're in as ${CA.esc(r.squad_name)}</span>${["upcoming", "registration"].includes(T.status) ? '<button class="btn s d" id="wd" type="button">Withdraw</button>' : ""}`;
@@ -56,7 +67,7 @@
       cta = `<button class="btn p" id="reg" type="button">Register your squad</button>`;
     }
 
-    return `<div class="head"><div class="grow"><div class="row">${CA.feeTag(T)}${CA.badge(T.status)}</div><h1 style="margin-top:8px">${CA.esc(T.name)}</h1><div class="mut">${CA.esc(CA.FORMAT[T.format] || T.format)} · ${CA.esc(CA.audience(T))}</div></div><div class="row">${cta}</div></div>
+    return `<div class="head"><div class="grow"><div class="row">${CA.feeTag(T)}${CA.badge(T.status)}${champRow ? `<span class="tag t-free">🏆 Winner: ${CA.esc(champRow.squad_name)}</span>` : ""}</div><h1 style="margin-top:8px">${CA.esc(T.name)}</h1><div class="mut">${CA.esc(CA.FORMAT[T.format] || T.format)} · ${CA.esc(CA.audience(T))}</div></div><div class="row">${cta}</div></div>
       ${T.eligibility_error && !r ? `<div class="card sm" style="margin-bottom:14px;border-color:var(--gold)">⚠️ ${CA.esc(T.eligibility_error)}</div>` : ""}`;
   }
 
@@ -75,7 +86,7 @@
     const names = Object.keys(tables);
     if (!names.length) return '<div class="card empty">The table appears once the tournament starts.</div>';
     const adv = T.format === "groups_knockout" ? T.advance_per_group : 0;
-    return names.map((n) => `<h3 style="margin:${names.length > 1 ? "10px" : "0"} 0 10px">${n === "League" ? "" : "Group " + CA.esc(n)}</h3>${CA.standingsTable(tables[n], adv)}`).join("<br>") + (adv ? '<p class="mut sm" style="margin-top:10px">Green marker = qualifies for the knockout stage.</p>' : "");
+    return names.map((n) => `<h3 style="margin:${names.length > 1 ? "10px" : "0"} 0 10px">${n === "League" ? "" : "Group " + CA.esc(n)}</h3>${renderStandingsRows(tables[n], adv)}`).join("<br>") + (adv ? '<p class="mut sm" style="margin-top:10px">Green marker = qualifies for the knockout stage.</p>' : "");
   }
 
   function overview() {
@@ -185,7 +196,7 @@
       const m = await CA.api(`/matches/${encodeURIComponent(mid)}`), p = m.prediction;
       CA.modal(`<h2>${CA.esc(m.home?.squad_name || "TBD")} vs ${CA.esc(m.away?.squad_name || "TBD")}</h2>${CA.matchCard(m)}
         ${p ? `<h3 style="margin:18px 0 8px">🤖 AI win odds <span class="tag t-upcoming">${CA.esc(p.confidence)} confidence</span></h3><div class="odds" style="height:30px"><i class="h" style="width:${Number(p.home_win) || 0}%">${CA.esc(p.home_win)}%</i><i class="d" style="width:${Number(p.draw) || 0}%">${CA.esc(p.draw)}%</i><i class="a" style="width:${Number(p.away_win) || 0}%">${CA.esc(p.away_win)}%</i></div>
-          <p class="mut sm" style="margin-top:8px">Expected goals ${CA.esc(p.exp_home_goals)} - ${CA.esc(p.exp_away_goals)}. ${(p.factors || []).map(CA.esc).join(". ")}.</p>` : ""}
+          <p class="mut sm" style="margin-top:8px">Expected goals ${p.exp_home_goals} - ${p.exp_away_goals}. ${(p.factors || []).map(CA.esc).join(". ")}.</p>` : ""}
         ${m.ai_verdict_summary ? `<h3 style="margin:18px 0 8px">🤖 AI match analysis</h3><p class="sm">${CA.esc(m.ai_verdict_summary)}</p>` : ""}
         ${m.stats?.home ? `<h3 style="margin:18px 0 8px">Match stats</h3>${CA.statsPanel(m)}` : ""}`);
     } catch (err) {

@@ -296,6 +296,10 @@ class TournamentBody(BaseModel):
     third_place: bool = True
 
 
+class EndLeagueBody(BaseModel):
+    draw_size: int | str | None = "none"
+
+
 def _to_db(b: TournamentBody):
     if b.format not in FORMAT_DB:
         raise HTTPException(422, "Format must be league or groups_knockout")
@@ -395,6 +399,17 @@ def cancel(tid: str, admin=Depends(require_admin)):
     svc.audit(admin, "tournament_cancelled", {"id": tid})
     svc.changed(tid, "tournaments_changed")
     return {"ok": True}
+
+
+@router.post("/tournaments/{tid}/end-league")
+def end_league(tid: str, b: EndLeagueBody, admin=Depends(require_admin)):
+    try:
+        res = svc.end_league_draw(tid, b.draw_size, admin)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, **res}
 
 
 @router.get("/tournaments/{tid}")

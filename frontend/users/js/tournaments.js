@@ -37,15 +37,26 @@
     render();
   }
 
+  function winnerTag(row, idx) {
+    const isChamp = Boolean(row?.is_champion) || (T?.status === "completed" && (row?.pos === 1 || idx === 0));
+    return isChamp ? ' <span class="tag t-free">🏆 Winner</span>' : "";
+  }
+
+  function renderStandingsRows(rows, adv) {
+    return `<div class="scroll card" style="padding:0"><table class="tbl"><tr><th>#</th><th>Squad</th><th class="n">P</th><th class="n">W</th><th class="n">D</th><th class="n">L</th><th class="n">GF</th><th class="n">GA</th><th class="n">GD</th><th class="n">Pts</th></tr>${rows.map((r, i) => `<tr class="${adv && i < adv ? "qual" : ""}"><td class="n">${CA.esc(r.pos ?? i + 1)}</td><td><b>${CA.esc(r.squad_name)}</b>${winnerTag(r, i)}</td><td class="n">${CA.esc(r.p)}</td><td class="n">${CA.esc(r.w)}</td><td class="n">${CA.esc(r.d)}</td><td class="n">${CA.esc(r.l)}</td><td class="n">${CA.esc(r.gf)}</td><td class="n">${CA.esc(r.ga)}</td><td class="n">${CA.esc(r.gd)}</td><td class="n"><b>${CA.esc(r.pts)}</b></td></tr>`).join("")}</table></div>`;
+  }
+
   function head() {
     const r = T.my_registration, canReg = T.registration_open && !r;
     const nextUrl = encodeURIComponent(`/users/tournament/?id=${id}`);
+    const firstTableRows = Object.values(tables || {})[0] || [];
+    const champRow = firstTableRows.find((row) => row.is_champion) || (T.status === "completed" ? firstTableRows[0] : null);
     let cta = "";
     if (!me) cta = T.registration_open ? `<a class="btn p" href="/login/?next=${nextUrl}">Log in to register</a>` : "";
     else if (r) cta = `<span class="tag t-free">✓ You're in as ${CA.esc(r.squad_name)}</span>${["upcoming", "registration"].includes(T.status) ? '<button class="btn s d" id="wd">Withdraw</button>' : ""}`;
     else if (canReg) cta = T.eligibility_error ? `<span class="tag t-removed" title="${CA.esc(T.eligibility_error)}">Not eligible</span>` : `<button class="btn p" id="reg">Register your squad</button>`;
 
-    return `<div class="head"><div class="grow"><div class="row">${CA.feeTag(T)}${CA.badge(T.status)}</div><h1 style="margin-top:8px">${CA.esc(T.name)}</h1><div class="mut">${CA.FORMAT[T.format]} · ${CA.esc(CA.audience(T))}</div></div><div class="row">${cta}</div></div>
+    return `<div class="head"><div class="grow"><div class="row">${CA.feeTag(T)}${CA.badge(T.status)}${champRow ? `<span class="tag t-free">🏆 Winner: ${CA.esc(champRow.squad_name)}</span>` : ""}</div><h1 style="margin-top:8px">${CA.esc(T.name)}</h1><div class="mut">${CA.FORMAT[T.format]} · ${CA.esc(CA.audience(T))}</div></div><div class="row">${cta}</div></div>
       ${T.eligibility_error && me && !r ? `<div class="card sm" style="margin-bottom:14px;border-color:var(--gold)">⚠️ ${CA.esc(T.eligibility_error)}</div>` : ""}`;
   }
 
@@ -64,7 +75,7 @@
     const names = Object.keys(tables);
     if (!names.length) return '<div class="card empty">The table appears once the tournament starts.</div>';
     const adv = T.format === "groups_knockout" ? T.advance_per_group : 0;
-    return names.map((n) => `<h3 style="margin:${names.length > 1 ? "10px" : "0"} 0 10px">${n === "League" ? "" : "Group " + n}</h3>${CA.standingsTable(tables[n], adv)}`).join("<br>") + (adv ? '<p class="mut sm" style="margin-top:10px">Green marker = qualifies for the knockout stage.</p>' : "");
+    return names.map((n) => `<h3 style="margin:${names.length > 1 ? "10px" : "0"} 0 10px">${n === "League" ? "" : "Group " + n}</h3>${renderStandingsRows(tables[n], adv)}`).join("<br>") + (adv ? '<p class="mut sm" style="margin-top:10px">Green marker = qualifies for the knockout stage.</p>' : "");
   }
 
   function overview() {
@@ -114,7 +125,7 @@
         CA.$("#rf", m).onsubmit = async (e) => {
           e.preventDefault();
           const gate = Shell.guardAction("squad_reg", 5, 60000);
-if (!gate.allowed) return CA.toast(`Too many attempts. Wait ${gate.retrySec}s.`, true);
+          if (!gate.allowed) return CA.toast(`Too many attempts. Wait ${gate.retrySec}s.`, true);
 
           const b = Object.fromEntries(new FormData(e.target));
           b.whatsapp_username = String(b.whatsapp_username || "").trim().replace(/^@+/, "");

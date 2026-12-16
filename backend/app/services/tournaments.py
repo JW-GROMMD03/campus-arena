@@ -1,6 +1,7 @@
 """Tournament lifecycle on the tournaments / tournament_squads / fixtures tables: registration window,
 fixture generation, midnight settlement, standings and automatic knockout progression.
 One lock keeps scheduler + API writes consistent (single-process deployment)."""
+import json
 import random
 import secrets
 import threading
@@ -17,9 +18,10 @@ from . import predictor
 LOCK = threading.RLock()
 LEAGUE, GROUP = "LEAGUE", "GROUP"
 GROUPED = (LEAGUE, GROUP)
-RESOLVED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit", "bye")
+RESOLVED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit", "bye", "cancelled")
 COUNTED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
 F_LEAGUE, F_UEFA = "league_double_leg", "uefa_knockout"
+VALID_DRAW_SIZES = (2, 4, 6, 8)
 
 KONAMI_FIELDS = (
     "fouls",
@@ -251,7 +253,64 @@ def start_tournament(t):
         advance(tid)
 
 
-# ------------------------------------------------------------------ standings
+# ------------------------------------------------------------------ end-league draw & standings
+def _draw_config(t: dict | None) -> dict | None:
+    if not t:
+        return None
+    cfg = t.get("end_draw_config")
+    if isinstance(cfg, dict):
+        return cfg
+    desc = str(t.get("description") or "")
+    marker = "[END_DRAW_CFG="
+    idx = desc.find(marker)
+    if idx != -1:
+        end = desc.find("]", idx + len(marker))
+        if end != -1:
+            try:
+                parsed = json.loads(desc[idx + len(marker):end])
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    return None
+
+
+def _persist_draw_config(tid: str, t: dict, cfg: dict):
+    stamp = f"[END_DRAW_CFG={json.dumps(cfg, separators=(',', ':'))}]"
+    try:
+        db.table("tournaments").update({"end_draw_config": cfg}).eq("id", tid).execute()
+        return
+    except Exception:
+        desc = str(t.get("description") or "")
+        cleaned = " ".join(part for part in desc.split(" ") if not part.startswith("[END_DRAW_CFG=")).strip()
+        merged = f"{cleaned} {stamp}".strip()[:1000]
+        db.table("tournaments").update({"description": merged}).eq("id", tid).execute()
+
+
+def _apply_draw_rank_lock(rows: list[dict], cfg: dict | None, is_completed: bool):
+    """Sort normally, keep draw squads in 1..N with cutoff squad pinned at N, and mark champion."""
+    rows.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
+    if cfg and cfg.get("squad_ids"):
+        draw_ids = list(dict.fromkeys(cfg["squad_ids"]))
+        n = min(len(draw_ids), len(rows))
+        if n > 0:
+            cutoff_id = cfg.get("cutoff_squad_id") or draw_ids[n - 1]
+            draw_set = set(draw_ids[:n])
+            contenders = [r for r in rows if r["reg_id"] in draw_set]
+            others = [r for r in rows if r["reg_id"] not in draw_set]
+            contenders.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
+            cutoff_row = next((r for r in contenders if r["reg_id"] == cutoff_id), None)
+            if cutoff_row and len(contenders) == n:
+                contenders = [r for r in contenders if r["reg_id"] != cutoff_id] + [cutoff_row]
+            others.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
+            rows[:] = contenders + others
+
+    champion_id = (cfg or {}).get("champion_squad_id")
+    for i, r in enumerate(rows, 1):
+        r["pos"] = i
+        r["is_champion"] = bool(is_completed and (i == 1 or (champion_id and r["reg_id"] == champion_id)))
+
+
 def _match_outcome(m: dict) -> str:
     """Return 'home', 'away', or 'draw' consistently from score and winner_squad_id."""
     hs = int(m.get("home_score") or 0)
@@ -325,10 +384,12 @@ def standings(tid, regs=None, matches=None):
         if row["status"] == "replaced" and not row["p"]:
             continue
         groups[row["group"] or "League"].append(row)
+
+    t = get_tournament(tid)
+    cfg = _draw_config(t)
+    is_completed = bool(t and t.get("status") == "completed")
     for rows in groups.values():
-        rows.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
-        for i, r in enumerate(rows, 1):
-            r["pos"] = i
+        _apply_draw_rank_lock(rows, cfg, is_completed)
     return dict(sorted(groups.items()))
 
 
@@ -346,10 +407,96 @@ def sync_table(tid):
                 db.table("tournament_squads").update(new).eq("id", r["reg_id"]).execute()
 
 
+def end_league_draw(tid: str, draw_size, admin=None):
+    with LOCK:
+        t = get_tournament(tid)
+        if not t:
+            raise LookupError("Tournament not found")
+        if t.get("status") in ("completed", "cancelled"):
+            raise ValueError("Tournament is already completed or cancelled")
+
+        norm_size = None
+        if draw_size is not None and str(draw_size).strip().lower() not in ("", "none", "0", "null"):
+            try:
+                norm_size = int(draw_size)
+            except (TypeError, ValueError):
+                raise ValueError("Draw size must be one of: 8, 6, 4, 2, none")
+            if norm_size not in VALID_DRAW_SIZES:
+                raise ValueError("Draw size must be one of: 8, 6, 4, 2, none")
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ms = all_matches(tid)
+        for m in ms:
+            if m.get("status") in ("scheduled", "postponed"):
+                db.table("fixtures").update({
+                    "status": "cancelled",
+                    "decided_by": "end_league",
+                    "updated_at": now_iso,
+                }).eq("id", m["id"]).execute()
+
+        tbl = standings(tid, matches=ms)
+        combined = [r for rows in tbl.values() for r in rows]
+        combined.sort(key=lambda r: (-r["pts"], -r["gd"], -r["gf"], -r["strength"]))
+
+        if not norm_size or len(combined) < 2:
+            champion_id = combined[0]["reg_id"] if combined else None
+            cfg = {
+                "size": 0,
+                "squad_ids": [],
+                "cutoff_squad_id": None,
+                "champion_squad_id": champion_id,
+                "mode": "none",
+            }
+            _persist_draw_config(tid, t, cfg)
+            db.table("tournaments").update({"status": "completed"}).eq("id", tid).execute()
+            audit(admin, "league_ended", {"tournament": tid, "draw_size": "none", "champion": champion_id})
+            changed(tid, "tournaments_changed")
+            return {"mode": "none", "status": "completed", "champion_squad_id": champion_id, "matches_created": 0}
+
+        selected = combined[: min(norm_size, len(combined))]
+        selected_ids = [r["reg_id"] for r in selected]
+        cutoff_id = selected[-1]["reg_id"]
+        stage = LEAGUE if t.get("format") == F_LEAGUE or len(tbl) <= 1 else GROUP
+        grp_name = None if stage == LEAGUE else (selected[0].get("group") or next(iter(tbl.keys()), None))
+        start_day = timeutil.today()
+        max_mday = max([int(m.get("match_day") or 0) for m in ms] + [0])
+        new_rows = fx.single_rr_rows(tid, stage, grp_name, selected_ids, start_day, start_match_day=max_mday + 1)
+        _insert(new_rows)
+
+        cfg = {
+            "size": len(selected_ids),
+            "squad_ids": selected_ids,
+            "cutoff_squad_id": cutoff_id,
+            "champion_squad_id": None,
+            "mode": "draw",
+        }
+        _persist_draw_config(tid, t, cfg)
+        db.table("tournaments").update({"status": "in_progress"}).eq("id", tid).execute()
+        audit(admin, "league_ended_with_draw", {
+            "tournament": tid,
+            "draw_size": len(selected_ids),
+            "squad_ids": selected_ids,
+            "cutoff_squad_id": cutoff_id,
+            "matches_created": len(new_rows),
+        })
+        changed(tid, "tournaments_changed")
+        return {
+            "mode": "draw",
+            "draw_size": len(selected_ids),
+            "squad_ids": selected_ids,
+            "cutoff_squad_id": cutoff_id,
+            "matches_created": len(new_rows),
+        }
+
+
 # ------------------------------------------------------------------ progression
-def _complete(t):
+def _complete(t, champion_id: str | None = None):
+    if champion_id:
+        cfg = _draw_config(t) or {}
+        cfg["champion_squad_id"] = champion_id
+        _persist_draw_config(t["id"], t, cfg)
     db.table("tournaments").update({"status": "completed"}).eq("id", t["id"]).execute()
-    audit(None, "tournament_completed", {"id": t["id"]})
+    audit(None, "tournament_completed", {"id": t["id"], "champion": champion_id})
     changed(t["id"], "tournaments_changed")
 
 
@@ -366,9 +513,10 @@ def advance(tid):
         if not ko:
             if any(m["status"] in ("scheduled", "postponed") for m in ms):
                 return
-            if t["format"] == F_LEAGUE:
-                return _complete(t)
             table = standings(tid, matches=ms)
+            if t["format"] == F_LEAGUE or _draw_config(t):
+                first_row = next((rows[0] for rows in table.values() if rows), None)
+                return _complete(t, first_row["reg_id"] if first_row else None)
             g, adv = t["group_count"], t["advance_per_group"]
             names = sorted(table)
 

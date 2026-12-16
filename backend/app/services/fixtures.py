@@ -1,5 +1,5 @@
 """Pure fixture-generation helpers (no I/O) - easy to unit test."""
-import math
+from datetime import timedelta
 
 STAGE_BY_SIZE = {2: "FINAL", 4: "SF", 8: "QF", 16: "R16", 32: "R32", 64: "R64"}
 STAGE_LABEL = {"LEAGUE": "League", "GROUP": "Group stage", "R64": "Round of 64", "R32": "Round of 32",
@@ -38,6 +38,39 @@ def double_round_robin(ids):
     """Leg 1 then leg 2 with home/away reversed. Returns (leg1_rounds, leg2_rounds)."""
     first = round_robin(ids)
     return first, [[(b, a) for a, b in rnd] for rnd in first]
+
+
+def single_round_robin(ids):
+    """All unique unordered pairs (no home/away double leg)."""
+    items = list(ids)
+    pairs = []
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            pairs.append((items[i], items[j]))
+    return pairs
+
+
+def single_rr_rows(tid, stage, group_name, squad_ids, start_day, start_match_day=1):
+    """Schedule single round-robin pairs at 2 matches per calendar day."""
+    pairs = single_round_robin(squad_ids)
+    rows = []
+    for idx, (h, a) in enumerate(pairs):
+        day = start_day + timedelta(days=idx // 2)
+        slot = (idx % 2) + 1
+        rows.append({
+            "tournament_id": tid,
+            "stage": stage,
+            "group_name": group_name,
+            "leg": 1,
+            "home_squad_id": h,
+            "away_squad_id": a,
+            "scheduled_date": str(day),
+            "slot_in_day": slot,
+            "match_day": start_match_day + (idx // 2),
+            "status": "scheduled",
+            "notes": "End-league draw fixture (single leg)",
+        })
+    return rows
 
 
 def snake_groups(sorted_ids, group_count):
