@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 import httpx
@@ -113,7 +114,7 @@ def overview():
 
 
 @router.get("/audit")
-def audit_log(limit: int = Query(50, le=200)):
+def audit_log(limit: int = Query(50, ge=1, le=200)):
     return db.table("audit_log").select("*").order("created_at", desc=True).limit(limit).execute().data
 
 
@@ -124,7 +125,7 @@ def users(
     status: str = "",
     university: str = "",
     page: int = Query(1, ge=1),
-    size: int = Query(25, le=100),
+    size: int = Query(25, ge=1, le=100),
 ):
     query = db.table("profiles").select("*", count="exact")
     if status:
@@ -178,17 +179,27 @@ def add_user(b: NewUser, admin=Depends(require_admin)):
         res = db.auth.admin.create_user({"email": b.email, "password": b.password, "email_confirm": True})
     except Exception as e:
         raise HTTPException(400, str(e))
-    db.table("profiles").insert(
-        {
-            "id": res.user.id,
-            "email": b.email.lower(),
-            "full_name": b.full_name,
-            "phone_number": b.phone,
-            "university": clean_uni,
-            "role": b.role,
-            "email_verified": True,
-        }
-    ).execute()
+    try:
+        db.table("profiles").insert(
+            {
+                "id": res.user.id,
+                "email": b.email.lower(),
+                "full_name": b.full_name,
+                "phone_number": b.phone,
+                "university": clean_uni,
+                "role": b.role,
+                "email_verified": True,
+            }
+        ).execute()
+    except Exception as e:
+        try:
+            db.auth.admin.delete_user(res.user.id)
+        except Exception:
+            pass
+        msg = str(e)
+        if "profiles_phone_number_key" in msg or "23505" in msg:
+            raise HTTPException(409, "A user with that phone number already exists")
+        raise HTTPException(400, msg)
     svc.audit(admin, "user_added", {"email": b.email, "university": clean_uni})
     _users_changed()
     return {"ok": True, "id": res.user.id}
@@ -512,11 +523,13 @@ def remove_player(rid: str, b: RemoveBody, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+class PaymentBody(BaseModel):
+    payment_status: Literal["free", "pending", "paid"]
+
+
 @router.post("/registrations/{rid}/payment")
-def set_payment(rid: str, body: dict, admin=Depends(require_admin)):
-    if body.get("payment_status") not in ("free", "pending", "paid"):
-        raise HTTPException(422, "Invalid payment status")
-    db.table("tournament_squads").update({"payment_status": body["payment_status"]}).eq("id", rid).execute()
+def set_payment(rid: str, body: PaymentBody, admin=Depends(require_admin)):
+    db.table("tournament_squads").update({"payment_status": body.payment_status}).eq("id", rid).execute()
     svc.changed(None, "registrations_changed")
     return {"ok": True}
 
@@ -553,6 +566,10 @@ class PostponeBody(BaseModel):
     reason: str | None = None
 
 
+class RescheduleBody(BaseModel):
+    date: str
+
+
 @router.put("/matches/{mid}/result")
 def put_result(mid: str, b: ResultBody, admin=Depends(require_admin)):
     body = {
@@ -584,9 +601,9 @@ def postpone(mid: str, b: PostponeBody, admin=Depends(require_admin)):
 
 
 @router.post("/matches/{mid}/reschedule")
-def reschedule(mid: str, body: dict, admin=Depends(require_admin)):
+def reschedule(mid: str, body: RescheduleBody, admin=Depends(require_admin)):
     try:
-        day = datetime.fromisoformat(body["date"]).date()
+        day = datetime.fromisoformat(body.date).date()
     except Exception:
         raise HTTPException(422, "Invalid date")
     db.table("fixtures").update({"scheduled_date": str(day)}).eq("id", mid).eq("status", "scheduled").execute()
@@ -763,5 +780,5 @@ def send_admin_email(b: SendAdminEmailBody, admin=Depends(require_admin)):
 
 
 @router.get("/emails/logs")
-def admin_email_logs():
-    return db.table("admin_email_logs").select("*").order("created_at", desc=True).limit(50).execute().data
+def admin_email_logs(limit: int = Query(50, ge=1, le=200)):
+    return db.table("admin_email_logs").select("*").order("created_at", desc=True).limit(limit).execute().data
