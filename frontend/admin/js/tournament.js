@@ -49,6 +49,19 @@
     );
   }
 
+  function hasPlayedKnockouts(matches) {
+    return (matches || []).some((m) =>
+      !["LEAGUE", "GROUP"].includes(String(m.stage || "").toUpperCase()) &&
+      (["completed", "admin_overridden", "auto_draw_midnight", "forfeit"].includes(m.status) ||
+        (m.home_score !== null && m.home_score !== undefined) ||
+        (m.away_score !== null && m.away_score !== undefined))
+    );
+  }
+
+  function hasKnockoutFixtures(matches) {
+    return (matches || []).some((m) => !["LEAGUE", "GROUP"].includes(String(m.stage || "").toUpperCase()));
+  }
+
   function isNotStarted(t, matches) {
     return !["in_progress", "completed", "cancelled"].includes(t.status) && !hasAnyResult(matches);
   }
@@ -125,31 +138,13 @@
     return Math.round((tUtc - mUtc) / 86400000);
   }
 
-  function canAdminEnterOrEditResult(m) {
+  function canAdminEnterOrEditResult(m, matches) {
     const isSettled = ["completed", "admin_overridden", "auto_draw_midnight", "forfeit"].includes(m.status);
-    const untilDt = parsePostponedUntil(m);
-    const now = new Date();
-    const dayDiff = daysBetweenTodayAnd(m.scheduled_date);
-
-    if (dayDiff < 0 && !(untilDt && now <= untilDt)) {
-      return { allowed: false, reason: "Future matchday not arrived yet" };
+    const isKo = !["LEAGUE", "GROUP"].includes(String(m.stage || "").toUpperCase());
+    if (!isKo && hasPlayedKnockouts(matches)) {
+      return { allowed: false, reason: "Knockouts already played" };
     }
-    if (untilDt) {
-      if (now > untilDt) {
-        return { allowed: false, reason: "Postponement duration expired" };
-      }
-      return { allowed: true, label: isSettled ? "Edit result" : "Enter result" };
-    }
-    if (isSettled) {
-      if (dayDiff > 2) {
-        return { allowed: false, reason: "Edit window closed (>2 days back)" };
-      }
-      return { allowed: true, label: "Edit result" };
-    }
-    if (dayDiff > 1) {
-      return { allowed: false, reason: "Entry window closed (>1 day back)" };
-    }
-    return { allowed: true, label: "Enter result" };
+    return { allowed: true, label: isSettled ? "Edit / Inject result" : "Enter result" };
   }
 
   function openAddPlayerModal(t) {
@@ -398,7 +393,7 @@
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
           <div>
             <h3 style="margin:0">Fixtures (${filtered.length} / ${all.length})</h3>
-            <div class="mut sm">Enter/override results (current day + 1 back, or before postponement ends), edit within current + 2 days back</div>
+            <div class="mut sm">Admin can inject/edit results anytime (including auto-draws) until knockouts are played; hold knockouts to verify standings first</div>
           </div>
           <div class="row" style="flex-wrap:wrap;gap:8px">
             <select id="stageSel" class="inp" style="width:auto">
@@ -432,7 +427,7 @@
                     ? `${m.home_score} - ${m.away_score}`
                     : "vs";
                   const hasPlayers = m.status !== "bye" && Boolean(m.home_squad_id) && Boolean(m.away_squad_id);
-                  const resRule = hasPlayers ? canAdminEnterOrEditResult(m) : { allowed: false, reason: "" };
+                  const resRule = hasPlayers ? canAdminEnterOrEditResult(m, all) : { allowed: false, reason: "" };
                   const isLeagueStage = String(m.stage || "").toLowerCase() === "league";
                   const canPostpone = hasPlayers && ["scheduled", "postponed"].includes(m.status) && isLeagueFormat && isLeagueStage;
                   return `
@@ -520,6 +515,10 @@
     const notStarted = isNotStarted(t, matches);
     const canStart = notStarted && regs.length >= 2;
     const showEndLeague = canEndLeague(t);
+    const isGroupFormat = String(t.format || "").toLowerCase() === "uefa_knockout";
+    const groupVerified = t.group_results_verified !== false;
+    const koHasResults = hasPlayedKnockouts(matches);
+    const koExists = hasKnockoutFixtures(matches);
 
     app.innerHTML = `
       <div class="head" style="flex-wrap:wrap;gap:12px">
@@ -528,6 +527,7 @@
             <a class="btn s" href="${B}/tournaments/">← All tournaments</a>
             ${CA.feeTag ? CA.feeTag(t) : ""}
             ${CA.badge ? CA.badge(t.status) : `<span class="tag">${CA.esc(t.status)}</span>`}
+            ${isGroupFormat ? `<span class="tag ${groupVerified ? "t-free" : ""}">${groupVerified ? "Group results verified" : "Group hold (unverified)"}</span>` : ""}
           </div>
           <h1 style="margin:0">${CA.esc(t.name)}</h1>
           <div class="mut sm">
@@ -540,6 +540,11 @@
         <div class="row" style="gap:8px;flex-wrap:wrap">
           ${notStarted ? `<button type="button" class="btn p" id="btnAddPlayer">+ Add player</button>` : ""}
           ${canStart ? `<button type="button" class="btn p" id="btnStartNow">Start &amp; generate fixtures</button>` : ""}
+          ${isGroupFormat && t.status !== "cancelled" && !koHasResults ? (
+            (koExists || groupVerified)
+              ? `<button type="button" class="btn s" id="btnHoldGroup">🔓 Hold &amp; unlock group results</button>`
+              : `<button type="button" class="btn p" id="btnVerifyGroup">✅ Verify &amp; proceed to knockouts</button>`
+          ) : ""}
           ${showEndLeague ? `<button type="button" class="btn s" id="btnEndLeague">🏁 End League</button>` : ""}
           ${t.status !== "cancelled" && t.status !== "completed" ? `<button type="button" class="btn s" id="btnCancelTourney">Cancel</button>` : ""}
           <button type="button" class="btn d" id="btnDeleteTourney">Delete</button>
@@ -578,6 +583,26 @@
 
     CA.$("#btnStartNow")?.addEventListener("click", async () => {
       if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}/start`, { method: "POST" }), "Tournament started & fixtures generated")) {
+        await load();
+      }
+    });
+
+    CA.$("#btnHoldGroup")?.addEventListener("click", async () => {
+      if (!confirm("Remove unplayed knockout fixtures and hold progression so you can inject/edit group results?")) return;
+      if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}/verify-group-results`, {
+        method: "POST",
+        body: { verified: false },
+      }), "Group results unlocked for editing")) {
+        await load();
+      }
+    });
+
+    CA.$("#btnVerifyGroup")?.addEventListener("click", async () => {
+      if (!confirm("Confirm group results & standings are final and generate the knockout bracket?")) return;
+      if (await CA.action(() => CA.api(`/admin/tournaments/${t.id}/verify-group-results`, {
+        method: "POST",
+        body: { verified: true },
+      }), "Group results verified & knockouts generated")) {
         await load();
       }
     });

@@ -311,6 +311,10 @@ class EndLeagueBody(BaseModel):
     draw_size: int | str | None = "none"
 
 
+class VerifyGroupResultsBody(BaseModel):
+    verified: bool
+
+
 def _to_db(b: TournamentBody):
     if b.format not in FORMAT_DB:
         raise HTTPException(422, "Format must be league or groups_knockout")
@@ -423,6 +427,17 @@ def end_league(tid: str, b: EndLeagueBody, admin=Depends(require_admin)):
     return {"ok": True, **res}
 
 
+@router.post("/tournaments/{tid}/verify-group-results")
+def verify_group_results(tid: str, b: VerifyGroupResultsBody, admin=Depends(require_admin)):
+    try:
+        res = svc.set_group_results_verified(tid, b.verified, admin)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, **res}
+
+
 @router.get("/tournaments/{tid}")
 def admin_tournament(tid: str):
     t = svc.get_tournament(tid)
@@ -436,8 +451,10 @@ def admin_tournament(tid: str):
         .execute()
         .data
     )
+    tournament_obj = present([t])[0]
+    tournament_obj["group_results_verified"] = svc.is_group_results_verified(t)
     return {
-        "tournament": present([t])[0],
+        "tournament": tournament_obj,
         "registrations": [api_reg(r) for r in regs],
         "matches": enrich(svc.all_matches(tid)),
         "standings": svc.standings(tid),

@@ -22,6 +22,7 @@ RESOLVED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit", "b
 COUNTED = ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
 F_LEAGUE, F_UEFA = "league_double_leg", "uefa_knockout"
 VALID_DRAW_SIZES = (2, 4, 6, 8)
+GROUP_VERIFY_MARKER = "[GROUP_VERIFIED="
 
 KONAMI_FIELDS = (
     "fouls",
@@ -87,6 +88,37 @@ def audit(admin, action, details=None):
 def get_tournament(tid):
     rows = db.table("tournaments").select("*").eq("id", tid).limit(1).execute().data
     return rows[0] if rows else None
+
+
+def is_group_results_verified(t: dict | None) -> bool:
+    if not t:
+        return True
+    if t.get("format") != F_UEFA:
+        return True
+    if "group_results_verified" in t and t.get("group_results_verified") is not None:
+        return bool(t.get("group_results_verified"))
+    desc = str(t.get("description") or "")
+    marker = GROUP_VERIFY_MARKER
+    idx = desc.find(marker)
+    if idx != -1:
+        end = desc.find("]", idx + len(marker))
+        if end != -1:
+            return desc[idx + len(marker):end].strip() in ("1", "true", "True")
+    # Default to True for existing tournaments unless explicitly held/unverified by admin.
+    return True
+
+
+def _persist_group_verified(tid: str, t: dict, verified: bool):
+    flag = "1" if verified else "0"
+    stamp = f"{GROUP_VERIFY_MARKER}{flag}]"
+    try:
+        db.table("tournaments").update({"group_results_verified": verified}).eq("id", tid).execute()
+        return
+    except Exception:
+        desc = str(t.get("description") or "")
+        cleaned = " ".join(part for part in desc.split(" ") if not part.startswith(GROUP_VERIFY_MARKER)).strip()
+        merged = f"{cleaned} {stamp}".strip()[:1000]
+        db.table("tournaments").update({"description": merged}).eq("id", tid).execute()
 
 
 def reg_count(tid) -> int:
@@ -500,6 +532,47 @@ def _complete(t, champion_id: str | None = None):
     changed(t["id"], "tournaments_changed")
 
 
+def set_group_results_verified(tid: str, verified: bool, admin=None):
+    with LOCK:
+        t = get_tournament(tid)
+        if not t:
+            raise LookupError("Tournament not found")
+        ms = all_matches(tid)
+        ko = [m for m in ms if m["stage"] not in GROUPED]
+
+        if not verified:
+            ko_played = [
+                m for m in ko
+                if m.get("status") in COUNTED
+                or m.get("home_score") is not None
+                or m.get("away_score") is not None
+            ]
+            if ko_played:
+                raise ValueError("Cannot unlock group results after knockout matches have results")
+            for m in ko:
+                db.table("fixtures").delete().eq("id", m["id"]).execute()
+            if t.get("status") == "completed":
+                db.table("tournaments").update({"status": "in_progress"}).eq("id", tid).execute()
+            _persist_group_verified(tid, t, False)
+            sync_table(tid)
+            audit(admin, "group_results_unlocked", {"tournament": tid, "removed_ko": len(ko)})
+            changed(tid, "tournaments_changed")
+            return {"verified": False, "removed_ko": len(ko), "knockouts_created": 0}
+
+        _persist_group_verified(tid, t, True)
+        sync_table(tid)
+        audit(admin, "group_results_verified", {"tournament": tid})
+        before_ko = len([m for m in all_matches(tid) if m["stage"] not in GROUPED])
+        advance(tid)
+        after_ko = len([m for m in all_matches(tid) if m["stage"] not in GROUPED])
+        changed(tid, "tournaments_changed")
+        return {
+            "verified": True,
+            "removed_ko": 0,
+            "knockouts_created": max(0, after_ko - before_ko),
+        }
+
+
 def advance(tid):
     with LOCK:
         t = get_tournament(tid)
@@ -517,6 +590,8 @@ def advance(tid):
             if t["format"] == F_LEAGUE or _draw_config(t):
                 first_row = next((rows[0] for rows in table.values() if rows), None)
                 return _complete(t, first_row["reg_id"] if first_row else None)
+            if not is_group_results_verified(t):
+                return
             g, adv = t["group_count"], t["advance_per_group"]
             names = sorted(table)
 
@@ -675,7 +750,9 @@ def _konami_cols(stats: dict) -> dict:
     return cols
 
 
-def validate_result_window(match: dict, is_editing_existing: bool):
+def validate_result_window(match: dict, is_editing_existing: bool, is_admin_override: bool = False):
+    if is_admin_override:
+        return
     today = timeutil.today()
     now_utc = datetime.now(timezone.utc)
     sched = parse_d(match["scheduled_date"])
@@ -708,13 +785,27 @@ def enter_result(match_id, body, admin):
             raise ValueError("This match has no two players")
 
         already_settled = m["status"] in ("completed", "admin_overridden", "auto_draw_midnight", "forfeit")
-        validate_result_window(m, is_editing_existing=already_settled)
+        is_admin = bool(admin)
+        validate_result_window(m, is_editing_existing=already_settled, is_admin_override=is_admin)
 
+        tournament_matches = all_matches(m["tournament_id"])
         ko = m["stage"] not in GROUPED
-        later = [x for x in all_matches(m["tournament_id"])
-                 if (not ko and x["stage"] not in GROUPED) or (ko and x["stage"] not in GROUPED and fx.KO_ORDER[x["stage"]] > fx.KO_ORDER[m["stage"]])]
-        if later:
-            raise ValueError("The next stage has already been created; this result is locked")
+        if ko:
+            later = [x for x in tournament_matches if x["stage"] not in GROUPED and fx.KO_ORDER[x["stage"]] > fx.KO_ORDER[m["stage"]]]
+            if later:
+                raise ValueError("The next stage has already been created; this result is locked")
+        else:
+            ko_played = [
+                x for x in tournament_matches
+                if x["stage"] not in GROUPED
+                and (
+                    x.get("status") in COUNTED
+                    or x.get("home_score") is not None
+                    or x.get("away_score") is not None
+                )
+            ]
+            if ko_played:
+                raise ValueError("Knockout matches already have results; unlock before editing group results")
 
         hs, as_ = int(body["home_score"]), int(body["away_score"])
         if hs < 0 or as_ < 0:
